@@ -1,4 +1,4 @@
-import { TAU, TYPES, clamp } from '../game/config.js';
+import { STEP, TAU, TYPES, clamp } from '../game/config.js';
 import { surface } from './bloom.js';
 
 const CYAN = '#29eeff', GOLD = '#ffb822', PINK = '#ff37c5', RED = '#ff2041';
@@ -12,7 +12,7 @@ const ribbons = new Map();
 // on the first simultaneous detonation.
 const warmup = [...new Set([RED, GOLD, ...Object.values(TYPES).map(type => type.color)])];
 const TILE = 44;
-const MAX_SPARKS = 624;
+const MAX_SPARKS = 550;
 const LENGTHS = [4, 9, 18, 34, 7, 12, 16, 20];
 
 // Quantized velocity tails and folded crystal facets. Tight source rectangles
@@ -74,11 +74,36 @@ export function light(ctx, x, y, radius, color, alpha = 1, height = radius) {
   ctx.globalAlpha = opacity;
 }
 
-export function flare(ctx, x, y, r, color, strength) {
-  light(ctx, x, y, r * .78, color, strength * .58, r * .037);
-  light(ctx, x, y, r, color, strength * .82, 1.65);
-  light(ctx, x, y, r * .19, color, strength);
-  light(ctx, x, y, Math.min(6, r * .052), '#ffffff', strength);
+// Only enclosures, novas, boss breaks and clustered kills reach this pass.
+// Keep the incandescent area tiny. The long, tinted diffraction streaks and
+// gradual falloff of the corona carry most of the apparent radiance.
+function ignition(c, f) {
+  const t = f.life / f.duration;
+  const hot = Math.min(1, t * 1.72);
+  const r = f.radius * (.8 + .2 * t);
+  c.save();
+  c.globalAlpha = hot;
+  light(c, f.x, f.y, r * .18, f.color, .86);
+  light(c, f.x, f.y, r, f.color, .88, 12);
+  light(c, f.x - .08 * r, f.y + 4, r * .64, f.color, .7, 2.2);
+  const beam = c.createLinearGradient(f.x - r,f.y,f.x + r,f.y);
+  for (const [u,color] of [[0,f.color+'00'],[.21,f.color],[.44,'#fffeec'],[.56,'#fffeec'],[.79,f.color],[1,f.color+'00']]) {
+    beam.addColorStop(u,color);
+  }
+  c.fillStyle = beam;
+  c.beginPath();
+  c.moveTo(f.x-r,f.y);
+  c.lineTo(f.x,f.y-1.9);
+  c.lineTo(f.x+r,f.y);
+  c.lineTo(f.x,f.y+1.9);
+  c.fill();
+  light(c, f.x, f.y, r * .105, '#fff1ae', .84);
+  light(c, f.x, f.y, 17, '#fffff7');
+  c.beginPath();
+  c.arc(f.x, f.y, 1.5 + 2.4 * hot, 0, TAU);
+  c.fillStyle = '#fffef8';
+  c.fill();
+  c.restore();
 }
 
 // Two strokes share one path, including its branches, for a colored corona
@@ -126,35 +151,81 @@ function bolt(c, x, y, endX, endY, bend, phase) {
   c.lineTo(endX, endY);
 }
 
-function shock(c, f, life, crowded) {
-  const t = 1 - life, r = f.radius * (1 - life ** 2.6);
+export function drawSnare(c, gap, t) {
+  const { x1, y1, x2, y2, strength, count } = gap;
+  const tension = clamp(strength, 0, 1);
   c.save();
-  c.translate(f.x, f.y);
-  c.rotate(f.phase + t * .26);
+  c.globalAlpha = .36 + tension * .64;
+  c.lineJoin = 'round';
   c.beginPath();
-  // Separate, eroding shell fragments with different wave speeds.
-  const n = f.type === 'crystal' ? f.sides : 72;
-  for (let i = 0; i <= n; i++) {
-    const a = i * TAU / n;
-    const d = r * (1 + .07 * Math.sin(a * 3 + f.phase) + .039 * Math.sin(a * 7 - t * 8) +
-      .026 * Math.sin(a * 17 + 7 * t));
-    const x = Math.cos(a) * d, y = Math.sin(a) * d;
-    if (!i || (n > 8 && Math.sin(a * 6 + f.phase) + Math.sin(i * 4) < t * 1.75 - 1.37)) c.moveTo(x, y);
-    else c.lineTo(x, y);
-  }
-  c.globalAlpha = life * .85;
-  plasma(c, f.color, .7 + life ** 4 * (n > 8 ? 3.7 : 1.7), undefined, crowded);
+  bolt(c,x1,y1,x2,y2,4 + (1 - tension) * 6,t * 38);
+  plasma(c, CYAN, 1.1 + tension * 1.9, '#fff6ae');
   c.beginPath();
-  for (let i = 0; i < (n > 8 ? 11 : n); i++) {
-    const a = i * TAU / (n > 8 ? 11 : n), d = r * (.84 + .29 * Math.sin(29 * i + f.phase));
-    const x = d * Math.cos(a), y = d * Math.sin(a);
-    c.moveTo(x, y);
-    c.lineTo(d * Math.cos(a + .32), d * Math.sin(a + .32));
-    c.lineTo(x * (1.09 + t * .32), y * (1.09 + t * .32));
+  bolt(c,x2,y2,x1,y1,3,t * 49);
+  plasma(c, GOLD, .83);
+  const k = (t * (2.5 + tension)) % 1;
+  light(c,x2,y2,19 + Math.min(4,count) * 3,GOLD,.79);
+  light(c,x1 + (x2 - x1)*k,y1 + (y2 - y1)*k,9,'#fff4aa');
+  c.restore();
+}
+
+// Share the pressure front with the grid. The wave travels fastest at
+// ignition, then slows and frays as individual lobes lose coherence.
+export function waveRadius(f) {
+  const life = f.life / f.duration;
+  return f.type === 'implosion' ? 127 * life ** 1.65 : f.radius * (1 - life ** 2.6);
+}
+
+function shock(c, f, life, crowded) {
+  const t = 1 - life, r = waveRadius(f);
+  if (r < 2 || life < .055) return;
+  const major = f.type === 'shock';
+  const count = major ? 7 : crowded ? 3 : 4;
+  const phase = f.phase + t * (f.type === 'implosion' ? -1.3 : .28);
+  const crest = new Path2D(), foam = new Path2D(), wisps = new Path2D();
+  const width = Math.min(.13*r, (major ? 8.3 : 3.9) * (.29 + .94 * life));
+  c.save();
+  c.translate(f.x,f.y);
+  // Everything is a filled, tapered surface. Keep enough samples even on
+  // large fronts and dissolve the ends instead of cutting off a stroke.
+  const n = Math.max(18, Math.ceil(TAU * r / (count * 3.8)));
+  for (let j = 0; j < count; j++) {
+    const seed = j * 28.7 + f.phase;
+    const start = phase + (j + .035 * Math.sin(seed)) * TAU / count;
+    const span = TAU / count * (.99 + .07 * Math.sin(seed) - t * (.31 + .25 * Math.cos(seed)));
+    const energy = .67 + .3 * Math.cos(seed + 7 * t);
+    for (let i = 0; i <= n * 2; i++) {
+      const back = i > n;
+      const u = (back ? 2 * n - i : i) / n;
+      const a = start + u * span;
+      const x = Math.cos(a), y = Math.sin(a);
+      const taper = Math.sin(Math.PI * u);
+      const ripple = Math.sin(a * 13 - 9 * t + f.phase);
+      const d = r * (1 + .042 * Math.sin(3 * a + t * 5) + .025 * Math.sin(a * 7 - t * 3) + .009 * ripple);
+      const w = width * taper * (energy + .27 * ripple);
+      const edge = back ? d - w : d;
+      const film = back ? d - w * (3.7 + Math.sin(a * 19 + t * 11)) : d;
+      const trail = d - width * (.8 + u * u * (4 + 2 * Math.cos(seed))) - (back ? w * .44 : 0);
+      if (i === 0) {
+        crest.moveTo(x*d,y*d);
+        foam.moveTo(x*d,y*d);
+        wisps.moveTo(x*trail,y*trail);
+      } else {
+        crest.lineTo(x*edge,y*edge);
+        foam.lineTo(x*film,y*film);
+        wisps.lineTo(x*trail,y*trail);
+      }
+    }
   }
-  c.globalAlpha = .34 * life;
+  c.globalAlpha = life * (major ? .95 : .68);
+  c.fillStyle = f.color + '68';
+  c.fill(foam);
   c.fillStyle = f.color;
-  c.fill();
+  c.fill(crest);
+  if (major || !crowded) {
+    c.fillStyle = major ? '#cfffff' : '#dcfaff9c';
+    c.fill(wisps);
+  }
   c.restore();
 }
 
@@ -178,28 +249,6 @@ function filaments(c, f, life, crowded) {
     }
   }
   plasma(c, f.color, .72 + 1.1 * life, '#ffc9f8', crowded);
-}
-
-function implosion(c, f, life, crowded) {
-  c.save();
-  c.translate(f.x, f.y);
-  c.rotate(f.phase + life * 3);
-  c.scale(1, .72);
-  const radius = 114 * life ** 1.65 + 1;
-  c.beginPath();
-  c.arc(0, 0, radius, 0, TAU);
-  const arms = crowded ? 2 : 4;
-  for (let i = 0; i < arms; i++) {
-    const a = i * TAU / arms + life * 2;
-    c.moveTo(Math.cos(a) * radius, Math.sin(a) * radius);
-    for (let j = 1; j <= 20; j++) {
-      const d = radius + j * 4 * life, theta = a + j * .099;
-      c.lineTo(Math.cos(theta) * d, Math.sin(theta) * d);
-    }
-  }
-  plasma(c, '#10b7ff', 1.3 + 2 * (1 - life), '#8afffb', crowded);
-  c.restore();
-  flare(c, f.x, f.y, 178, '#00ffdb', Math.min(1, 2 - 2 * life));
 }
 
 function cage(c, f, life) {
@@ -236,6 +285,10 @@ export class VFX {
     this.effects = [];
     this.trail = [];
     this.labels = [];
+    this.lights = [];
+    this.recentKills = [];
+    this.lastFlash = -1;
+    this.lastBurst = -1;
     this.shake = 0;
     this.fringe = 0;
     this.demo = demo;
@@ -285,15 +338,37 @@ export class VFX {
 
   label(e, text, color, big = false) {
     if (this.demo) return;
-    const label = item(e, big ? 1.15 : .87, { text, color, big, offset: 0 });
+    const label = item(e, big ? 1.15 : .87, { text, color, big, event: e.type, offset: 0 });
     if (big) this.labels.unshift(label);
     else this.labels.push(label);
+  }
+
+  scoreKill(e, color) {
+    // Batch IDs also cover distant nova kills and staggered enclosure
+    // fuses. Keep every point even when the event suppresses its own label.
+    // A .27 s arc cooldown rounds up to 17 simulation ticks.
+    const mergeWindow = .28 + (e.cause === 'arc' ? STEP : 0);
+    const nearby = (e.batchId != null && this.labels.find(l => l.batchId === e.batchId))
+      || this.labels.find(l => l.kills && this.age - l.last <= mergeWindow
+        && (l.lastX - e.x) ** 2 + (l.lastY - e.y) ** 2 <= 130 ** 2);
+    const points = (nearby?.points || 0) + (e.points || 0);
+    const text = '+' + scoreFormat.format(points);
+    if (!nearby) {
+      this.label(e,text,color);
+      Object.assign(this.labels.at(-1), { points, last: this.age, lastX: e.x, lastY: e.y, kills: 1, batchId: e.batchId });
+      return;
+    }
+    if (e.batchId != null) nearby.batchId = e.batchId;
+    nearby.kills++;
+    nearby.x += (e.x - nearby.x) / nearby.kills;
+    nearby.y += (e.y - nearby.y) / nearby.kills;
+    Object.assign(nearby, { points, text, last: this.age, lastX: e.x, lastY: e.y, color: GOLD, life: .97, duration: .97 });
   }
 
   destroy(e) {
     const color = e.color || TYPES[e.kind]?.color || CYAN;
     const power = e.cause === 'loop' ? 1.37 : 1;
-    const count = Math.max(12, Math.round((e.cause === 'nova' ? 43 : 68) * this.density));
+    const count = Math.max(12, Math.round((e.cause === 'nova' ? 41 : 60) * this.density));
     let type = 'crystal';
     switch (e.kind) {
       case 'pinwheel':
@@ -315,32 +390,28 @@ export class VFX {
     }
     this.effects.push(item(e, type === 'chain' ? .97 : .72, {
       type, color, radius: rand(81, 111) * power, strength: 1,
-      sides: e.kind === 'hunter' || e.kind === 'swarmer' ? 4 : 5,
       points: e.body || [], next: 0,
     }));
     this.burst(e, color, count, power, 0, TAU, type === 'crystal');
-    // Coalesce simultaneous, neighboring kills without dropping their score.
-    if (!this.demo) {
-      const group = this.labels.find(l => l.points && l.color === color && l.life > .76
-        && Math.abs(l.x - e.x) < 113 && Math.abs(l.y - e.y) < 95);
-      const points = (group?.points || 0) + (e.points || 0);
-      const text = '+' + scoreFormat.format(points);
-      if (group) {
-        group.text = text;
-        group.points = points;
-      } else {
-        this.label(e, text, color);
-        this.labels.at(-1).points = points;
-      }
+    if (!this.demo) this.scoreKill(e, color);
+    this.recentKills.push(this.age);
+    // A nova starts under the head. Give one distant chain reaction its
+    // own smaller flash so its ignition stays visible past the silhouette.
+    if (this.recentKills.length >= 3 && this.age - this.lastBurst > .28 &&
+        (this.age - this.lastFlash > .28 || (e.cause === 'nova' && this.farFromFlash(e)))) {
+      this.flash(e, color, 254);
+      this.lastBurst = this.age;
     }
     this.shake = Math.max(this.shake, 3);
   }
 
-  handle(e) {
+  handle(e, overdrive) {
     switch (e.type) {
       case 'pickup':
         this.burst(e, GOLD, 9, .46);
-        if (e.kind !== 'energy') this.label(e, e.kind === 'nova' ? '+ NOVA' : '+ DRIVE', GOLD);
+        if (e.kind !== 'energy' && !(overdrive && e.kind === 'drive') && !this.labels.some(l => l.event === 'pickup')) {
+          this.label(e, e.kind === 'nova' ? '+ NOVA' : '+ DRIVE', GOLD);
+        }
         break;
       case 'kill':
         this.destroy(e);
@@ -368,13 +439,14 @@ export class VFX {
         this.ring(e, e.type === 'armor' ? GOLD : '#208aff', 148, .93);
         break;
       case 'overdrive':
-        this.label(e, 'OVERDRIVE', GOLD, true);
+        if (!e.fever) this.label(e, 'OVERDRIVE', GOLD, true);
         this.ring(e, GOLD, 162, .61, .93);
         this.burst(e, GOLD, 66);
         break;
       case 'enclosure_detonate':
         this.effects.push(item(e, .79, { type: 'cage', points: e.polygon, color: GOLD }));
-        this.label(e, 'OUROBOROS ×' + e.multiplier, GOLD, true);
+        // The HUD already announces large captures.
+        if (e.count < 3) this.label(e, 'OUROBOROS ×' + e.multiplier, GOLD, true);
         this.impact(e, GOLD, 255);
         break;
       case 'nova':
@@ -384,7 +456,17 @@ export class VFX {
     }
   }
 
+  farFromFlash(e) {
+    return this.effects.every(f => f.type !== 'ignition' || (f.x - e.x) ** 2 + (f.y - e.y) ** 2 > 135 ** 2);
+  }
+
+  flash(e, color, radius) {
+    this.lastFlash = this.age;
+    this.effects.push(item(e, .63, { type: 'ignition', color, radius }));
+  }
+
   impact(e, color, radius) {
+    if (e.type !== 'player_hit') this.flash(e, color, 432);
     this.effects.push(item(e, .91, { type: 'shock', color, radius, strength: 2.4 }));
     this.effects.push(item(e, 1.62, { type: 'vapor', color, radius }));
     this.burst(e, color, this.density < 1 ? 117 : 141, 1.55, 0, TAU, true);
@@ -395,6 +477,7 @@ export class VFX {
   update(g, dt) {
     const p = g.player;
     this.age += dt;
+    while (this.recentKills.length && this.age - this.recentKills[0] > .28) this.recentKills.shift();
     this.drive += ((p.overdrive ? 1 : 0) - this.drive) * .047;
     if (warmup.length && !g.events.length && this.effects.length < 3) {
       const color = warmup.pop();
@@ -404,7 +487,7 @@ export class VFX {
       for (const [u,v,color] of [[.75,.17,PINK],[.28,.79,GOLD]]) {
         const pos = { x: g.w * u, y: g.h * v };
         this.burst(pos, color, 92, 1.12, 0, TAU, color === GOLD);
-        this.effects.push(item(pos, .75, { type: color === GOLD ? 'crystal' : 'filament', sides: 5, color, radius: 126, strength: 1 }));
+        this.effects.push(item(pos, .75, { type: color === GOLD ? 'crystal' : 'filament', color, radius: 126, strength: 1 }));
       }
     }
     this.shake *= .84;
@@ -412,7 +495,11 @@ export class VFX {
     let kills = 0;
     for (const e of g.events) if (e.type === 'kill') kills++;
     this.density = Math.min(1, 7.5 / Math.max(1, kills));
-    for (const event of g.events) this.handle(event);
+    for (const event of g.events) this.handle(event, p.overdrive);
+    if (this.labels.length && (this.recentKills.length >= 3 || this.effects.length >= 6 ||
+        this.labels.length > 4 || this.labels.some(l => l.kills >= 3))) {
+      this.labels = this.labels.filter(l => l.kills || l.event === 'enclosure_detonate');
+    }
     const t = dt * (.25 + g.timeScale * .75);
     let live = 0;
     for (const s of this.particles) {
@@ -445,8 +532,25 @@ export class VFX {
       }
     }
     if (g.timeScale) {
-      this.burst(p.body[2] || p, p.overdrive ? GOLD : CYAN, p.dash ? 9 : 2, p.dash ? 1.2 : .46, p.angle + Math.PI, 1.5);
+      const turn = clamp((p.turnRate || 0) / 12, -1, 1);
+      const side = Math.floor(this.age * 60) % 2 ? -1 : 1;
+      const dx = Math.cos(p.angle), dy = Math.sin(p.angle);
+      const jet = { x: p.x - 19 * dx - side * 17 * dy, y: p.y - 19 * dy + side * 17 * dx };
+      this.burst(jet, side > 0 ? GOLD : CYAN, p.dash ? 6 : Math.abs(turn) > .55 ? 3 : 1,
+        p.dash ? 1.07 : .48, p.angle + Math.PI - turn * .46, .53);
       if (Math.random() > .4) this.burst(p.body.at(-1) || p, '#734aff', 1, .33);
+    }
+    // Sample the same sources for grid glints and reflected armor light.
+    this.lights.length = 0;
+    for (const e of g.enemies) {
+      if (e.type === 'well' || e.type === 'vortex') {
+        this.lights.push({ x: e.x, y: e.y, power: e.spawn ? .6 : 1.7, range: 248, color: '#20cfff' });
+      }
+    }
+    for (const f of this.effects) {
+      if (!f.strength) continue;
+      this.lights.push({ x: f.x, y: f.y, power: 2.1 * f.life / f.duration,
+        range: 120 + f.strength * 94, color: f.color });
     }
   }
 
@@ -463,6 +567,9 @@ export class VFX {
     // Broad, alpha-composited spill avoids stacking several full-intensity
     // emitters at the origin of a chain reaction.
     ctx.globalCompositeOperation = 'source-over';
+    // Keep the spinning crystal at full resolution, scatter its larger
+    // translucent halo here instead of resampling it at every rotation.
+    for (const o of g.orbs) if (o.type === 'energy') light(ctx,o.x,o.y,26,'#ff8306',.91);
     for (const e of g.enemies) {
       if (e.type === 'well' || e.type === 'vortex') {
         light(ctx, e.x, e.y, 223 + Math.sin(g.time * 3 + (e.phase || 0)) * 19, '#004bff', .62);
@@ -472,7 +579,7 @@ export class VFX {
       }
     }
     light(ctx, p.x, p.y, 183, p.overdrive ? '#ff8e10' : '#0066ff', .55);
-    if (p.dash) light(ctx, p.x, p.y, 433, '#008bff', .54, 16);
+    if (p.dash) light(ctx, p.x, p.y, 128, '#008bff', .59);
     for (let i = 2; i < p.body.length; i += 3) {
       const t = i / p.body.length, s = p.body[i];
       const color = p.overdrive
@@ -482,6 +589,26 @@ export class VFX {
     }
     for (const f of this.effects) {
       const life = f.life / f.duration;
+      // Refract the soft pressure band in the low-resolution light field.
+      // Only the tapered edges and ion trails need full-resolution raster.
+      if (f.type === 'shock' || f.type === 'implosion' || f.type === 'ring' || f.type === 'crystal') {
+        const r = waveRadius(f);
+        if (r > 12) {
+          const gradient = ctx.createRadialGradient(f.x,f.y,r * .55,f.x,f.y,r * 1.12);
+          gradient.addColorStop(0,f.color + '00');
+          gradient.addColorStop(.5,'#070d3738');
+          gradient.addColorStop(.76,f.color + '65');
+          gradient.addColorStop(1,f.color + '00');
+          ctx.fillStyle = gradient;
+          ctx.globalAlpha = life * (f.type === 'shock' ? 1 : .66);
+          ctx.fillRect(f.x - r*1.12,f.y - r*1.12,2.24*r,2.24*r);
+          ctx.globalAlpha = 1;
+        }
+      }
+      if (f.type === 'ignition') {
+        light(ctx,f.x,f.y,f.radius*1.24,f.color,life*.49,f.radius*.72);
+        light(ctx,f.x,f.y,f.radius*1.18,f.color,life*.69,23);
+      }
       if (f.type === 'vapor') {
         for (let i = 0; i < 11; i++) {
           const a = f.phase + i * 2.4 + life * .74, d = f.radius * (.92 - .64 * life) * (.72 + .28 * Math.sin(i * 9));
@@ -491,7 +618,7 @@ export class VFX {
       if (!f.strength) continue;
       const r = 123 + f.strength * 52;
       light(ctx, f.x, f.y, r, f.color, life * .87);
-      if (f.strength > 1) light(ctx, f.x, f.y, r * 2.1, f.color, life * .5, 15);
+      if (f.strength > 1) light(ctx, f.x, f.y, r * 1.8, f.color, life * .39);
     }
   }
 
@@ -506,12 +633,6 @@ export class VFX {
       ctx.globalAlpha = life;
       ctx.beginPath();
       switch (f.type) {
-        case 'ring':
-          ctx.strokeStyle = f.color;
-          ctx.lineWidth = .65 + life ** 5 * 4;
-          ctx.arc(f.x, f.y, f.radius * (1 - life ** 3), 0, TAU);
-          ctx.stroke();
-          break;
         case 'arc':
           bolt(ctx, f.x, f.y, f.target.x, f.target.y, 12, life * 41);
           plasma(ctx, CYAN, 1.4, '#beffff');
@@ -519,15 +640,14 @@ export class VFX {
         case 'cage':
           cage(ctx, f, life);
           break;
+        case 'ring':
+        case 'implosion':
         case 'shock':
         case 'crystal':
           shock(ctx, f, life, crowded);
           break;
         case 'filament':
           filaments(ctx, f, life, crowded);
-          break;
-        case 'implosion':
-          implosion(ctx, f, life, crowded);
           break;
         case 'chain': {
           const end = Math.min(f.points.length, f.next + 1);
@@ -545,9 +665,8 @@ export class VFX {
         }
       }
       if (f.strength) {
-        if (f.strength > 1) flare(ctx, f.x, f.y, crowded ? 248 : 382, f.color, life ** 2);
-        else light(ctx, f.x, f.y, 42, f.color, life);
-        light(ctx, f.x, f.y, 6, '#fffbe6', life ** 3);
+        light(ctx, f.x, f.y, 42, f.color, life);
+        light(ctx, f.x, f.y, 5, '#fffbe6', life ** 3);
       }
     }
     for (const p of this.particles) {
@@ -558,15 +677,18 @@ export class VFX {
       const crop = (LENGTHS[row] >> 1) + (p.spin ? 3 : 4);
       const x = Math.round(p.x), y = Math.round(p.y);
       ctx.globalAlpha = Math.min(1, t * 2.1);
-      if (!row && p.width < 1.9) {
+      if (!row || (row === 1 && t < .4)) {
         ctx.fillStyle = p.color;
-        ctx.fillRect(x, y, 2, 2);
+        const size = p.width > 2.4 ? 3 : 2;
+        ctx.fillRect(x - 1, y - 1, size, size);
       } else {
         const col = (Math.round(p.column) % 24 + 24) % 24;
         ctx.drawImage(p.atlas, (col + .5) * TILE - crop, (row + .5) * TILE - crop,
           2 * crop, 2 * crop, x - crop, y - crop, 2 * crop, 2 * crop);
       }
     }
+    ctx.imageSmoothingEnabled = true;
+    for (const f of this.effects) if (f.type === 'ignition') ignition(ctx, f);
     ctx.restore();
   }
 
@@ -574,10 +696,10 @@ export class VFX {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const placed = [{ x: g.player.x, y: g.player.y, half: 28, h: 18 }];
+    const placed = [{ x: g.player.x, y: g.player.y, half: 60, h: 47 }];
     for (const l of this.labels) {
       const t = l.life / l.duration;
-      const size = Math.round((l.big ? 23 : 16) * (1 + t ** 10 * .3));
+      const size = Math.round((l.big ? 23 : l.kills > 2 ? 22 : l.kills === 2 ? 19 : 16) * (1 + t ** 10 * .19));
       ctx.font = 'italic 900 ' + size + 'px Arial, sans-serif';
       const half = ctx.measureText(l.text).width * .5 + 8;
       const x = clamp(l.x, half + 10, g.w - half - 10);
@@ -595,11 +717,17 @@ export class VFX {
       if (!free) continue;
       placed.push({ x, y, h, half });
       ctx.globalAlpha = Math.min(1, t * 4);
+      if (l.kills > 1) {
+        ctx.strokeStyle = '#110830bb';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(l.text,x,y);
+      }
       ctx.fillStyle = '#01072acc';
       ctx.fillText(l.text, x + 1.4, y + 2.8);
       ctx.fillStyle = l.color;
       ctx.fillText(l.text, x, y + 1.1);
-      ctx.fillStyle = l.big ? '#fff0b4' : '#edfbff';
+      ctx.fillStyle = l.big || l.kills > 1 ? '#fff0b4' : '#edfbff';
       ctx.fillText(l.text, x, y);
     }
     ctx.restore();

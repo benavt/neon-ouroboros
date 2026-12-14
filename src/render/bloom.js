@@ -20,6 +20,7 @@ export class Bloom {
     this.near = surface(width / 5, height / 5, true);
     this.mid = surface(width / 14, height / 14, true);
     this.far = surface(width / 38, height / 38, true);
+    this.haze = surface(width / 84, height / 84, true);
   }
 
   lights(g, fx) {
@@ -63,14 +64,19 @@ export class Bloom {
 
   composite(ctx, g, fx) {
     this.lights(g, fx);
-    const { near, mid, far } = this;
+    const { near, mid, far, haze } = this;
     const w = near.canvas.width, h = near.canvas.height;
     mid.drawImage(near.canvas, 0, 0, mid.canvas.width, mid.canvas.height);
     far.drawImage(mid.canvas, 0, 0, far.canvas.width, far.canvas.height);
+    // Scatter the long-range component before adding the sharp glow. A
+    // low exposure keeps unlit regions distinct from active impact sites.
+    haze.drawImage(far.canvas, 0, 0, haze.canvas.width, haze.canvas.height);
     mid.save();
     mid.globalCompositeOperation = 'lighter';
     mid.globalAlpha = .72;
     mid.drawImage(far.canvas, 0, 0, mid.canvas.width, mid.canvas.height);
+    mid.globalAlpha = .28;
+    mid.drawImage(haze.canvas, 0, 0, mid.canvas.width, mid.canvas.height);
     mid.restore();
     near.save();
     near.globalCompositeOperation = 'lighter';

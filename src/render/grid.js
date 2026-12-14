@@ -1,5 +1,5 @@
 import { surface } from './bloom.js';
-import { light } from './vfx.js';
+import { light, waveRadius } from './vfx.js';
 
 const CELL = 42;
 // The first four grades are the ambient plane. Each following triplet
@@ -90,11 +90,91 @@ function cosmos(w, h, width, height) {
   return cached.canvas;
 }
 
+// Draw the orbital decks once into two narrow, translucent edge strips.
+// Different vanishing points and parallax speeds separate the pylons from
+// the far rail. Extinction along their shafts keeps the playfield dark.
+function orbitalDeck(w, h, width, height, side) {
+  const random = randomSource(side ? 765 : 129);
+  const span = Math.min(w * .43, h * .89);
+  const c = surface((span + 40) * width / w, (h + 66) * height / h);
+  c.scale(width / w, height / h);
+  if (side) {
+    c.translate(span + 40, h + 66);
+    c.rotate(Math.PI);
+  }
+  const color = side ? '#8d76ff' : '#009aff';
+  const r = span * 1.13;
+  c.save();
+  c.translate(-r * .33, h * .74);
+  c.scale(1, .79);
+  c.rotate(-.32);
+  for (let i = 0; i < 26; i++) {
+    const a = -1.53 + i * .101;
+    const end = a + .092;
+    if (i === 8 || i === 19 || i === 20) continue;
+    for (const [d, alpha, weight] of [[-26,'13',2],[-16,'0a',12],[0,'17',21],[13,'34',1.4],[18,'22',2.2],[39,'1d',1]]) {
+      c.beginPath();
+      c.arc(0,0,r+d,a,end);
+      c.strokeStyle = color + alpha;
+      c.lineWidth = weight;
+      c.stroke();
+    }
+    if (random() > .55) {
+      c.beginPath();
+      c.arc(0,0,r+9,a,a+.04);
+      c.strokeStyle = '#78cdff46';
+      c.lineWidth = 2.3;
+      c.stroke();
+    }
+  }
+  c.restore();
+  for (let i = 0; i < 15; i++) {
+    const x = (i % 4 === 0 ? .53 : random() * .43) * span;
+    const y = random() * h;
+    const r = i % 4 === 0 ? 27 + random()*30 : 9 + random()*13;
+    const dx = span * .64 - x * .51, dy = .53*h - y;
+    c.save();
+    c.translate(x,y);
+    c.rotate(Math.atan2(dy,dx));
+    const len = Math.hypot(dx,dy) * .93;
+    c.globalAlpha = .35 + random() * .55;
+    for (const sign of [-1,1]) {
+      c.scale(1,-1);
+      const shaft = c.createLinearGradient(0,0,len,0);
+      shaft.addColorStop(0, color + (sign > 0 ? '24' : '12'));
+      shaft.addColorStop(1, color + '00');
+      c.fillStyle = shaft;
+      c.beginPath();
+      c.moveTo(-r*.36,0);
+      c.lineTo(0,r);
+      c.lineTo(len,r*.48);
+      c.lineTo(len,0);
+      c.fill();
+      c.fillRect(r*.4,r*.54,len,1.5);
+      c.fillRect(r*.4,r*.43,len,3.8);
+    }
+    c.beginPath();
+    for (let k=0; k<6; k++) {
+      const a = k * Math.PI / 3;
+      c.lineTo(r * .48 * Math.cos(a),r * Math.sin(a));
+    }
+    c.closePath();
+    c.fillStyle = '#0110299b';
+    c.fill();
+    c.strokeStyle = color + '43';
+    c.lineWidth = 1.4;
+    c.stroke();
+    c.restore();
+  }
+  return c.canvas;
+}
+
 export class Grid {
-  constructor(w, h, width = w, height = h, cachedSky = null) {
+  constructor(w, h, width = w, height = h, cached = null) {
     this.w = w;
     this.h = h;
-    this.bg = cachedSky || cosmos(w, h, width, height);
+    this.bg = cached?.bg || cosmos(w, h, width, height);
+    this.decks = cached?.decks || [0,1].map(side => orbitalDeck(w,h,width,height,side));
     this.cols = Math.ceil(w / CELL) + 7;
     this.rows = Math.ceil(h / CELL) + 7;
     const n = this.cols * this.rows;
@@ -136,7 +216,26 @@ export class Grid {
     }
   }
 
-  update(g) {
+  // Displace only the band the wave is crossing. Leave spring velocities
+  // intact so the pressure front cannot fold the simulation in a nova chain.
+  pressure(f) {
+    const r = waveRadius(f);
+    const life = f.life / f.duration;
+    if (life < .12 || r < 15) return;
+    const amplitude = (f.type === 'shock' ? 26 : 12) * life;
+    for (let i = 0; i < this.x.length; i++) {
+      const dx = this.px[i] - f.x, dy = this.py[i] - f.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > (r + 59) ** 2 || d2 < Math.max(1, r - 59) ** 2) continue;
+      const d = Math.sqrt(d2), q = (d - r) / 59;
+      const scale = (1 - q*q) ** 2 * amplitude / d;
+      this.px[i] += dx * scale;
+      this.py[i] += dy * scale;
+      this.heat[i] = Math.min(4,this.heat[i] + scale * d * .23);
+    }
+  }
+
+  update(g, fx) {
     const { x, y, dx, dy, vx, vy, heat, px, py, spill, cols: c } = this;
     const p = g.player;
     this.impulse(p.x, p.y, p.dash ? 270 : 210, p.dash ? 4 : 1.9, 0, p.overdrive ? 1 : 0);
@@ -172,15 +271,26 @@ export class Grid {
       heat[i] = Math.min(4, heat[i] * .92 + .05 * (Math.abs(vx[i]) + Math.abs(vy[i])));
       spill[i] *= .957;
     }
+    if (fx) for (const f of fx.effects) {
+      if (f.type === 'shock' || f.type === 'ring' || f.type === 'implosion') this.pressure(f);
+    }
   }
 
-  draw(ctx, g) {
+  draw(ctx, g, lights) {
     const { w, h, px, py, heat, spill, cols: c } = this;
     ctx.save();
     ctx.resetTransform();
     ctx.drawImage(this.bg, 0, 0);
-    ctx.restore();
     const u = g.player.x / w - .5, v = g.player.y / h - .5;
+    for (let i = 0; i < this.decks.length; i++) {
+      const deck = this.decks[i], speed = i ? 29 : 18;
+      const dx = (i ? this.bg.width - deck.width : 0) - u * speed;
+      const dy = (this.bg.height - deck.height) * .5 - v * speed + 6 * Math.sin(g.time*.21+i);
+      ctx.drawImage(deck, Math.round(dx), Math.round(dy));
+    }
+    ctx.restore();
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#b1eaff';
     for (const s of this.stars) {
       const x = (s.x - 47 * u * s.z + g.time * 1.9 * s.z + w) % w;
@@ -195,7 +305,6 @@ export class Grid {
       }
     }
     ctx.globalAlpha = 1;
-    ctx.save();
     ctx.translate(-u * 12, -v * 12);
     const paths = PALETTE.map(() => new Path2D());
     ctx.fillStyle = '#83cfff';
@@ -220,6 +329,20 @@ export class Grid {
       ctx.globalAlpha = Math.min(.97, .32 + glint * .6 + spill[i] * .39);
       ctx.fillRect(X - r / 2, Y - r / 2, r, r);
       if (glint > .68) light(ctx, X, Y, 9, '#34aaff', .51);
+      let source, power = .27;
+      for (const l of lights) {
+        const dx = l.x - X, dy = l.y - Y;
+        const d2 = (dx*dx + dy*dy) / (l.range*l.range);
+        if (d2 >= 1) continue;
+        const incident = l.power * (1 - d2) ** 2;
+        if (incident > power) { source = l; power = incident; }
+      }
+      if (source && (glint > .07 || power > 1.45)) {
+        ctx.globalAlpha = Math.min(1,power);
+        const r = 6 + 6 * power;
+        light(ctx, X + (source.x-X)*.026, Y + (source.y-Y)*.026,r,source.color,.81);
+        ctx.fillRect(X - 1.35, Y - 1.35, 2.7, 2.7);
+      }
     }
     ctx.globalAlpha = .85;
     for (let i = 0; i < paths.length; i++) {

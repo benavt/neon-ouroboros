@@ -1,7 +1,7 @@
-import { TAU, distance } from '../game/config.js';
+import { TAU, clamp } from '../game/config.js';
 import { Bloom, surface } from './bloom.js';
 import { Grid } from './grid.js';
-import { VFX, light, flare } from './vfx.js';
+import { VFX, light, drawSnare } from './vfx.js';
 
 function vector(c, path, fill, stroke, width = 1) {
   const shape = new Path2D(path);
@@ -148,42 +148,127 @@ function paintHead(c) {
   vector(c,'M24 0 L-1 -3 L-10 0 L-1 3 Z','#e0ffff');
 }
 
+// Light travels along the surface. Bake transverse sections at different
+// incident angles so the specular band can slide across a bend without a
+// gradient allocation for every link. The trailing lip overlaps the next plate.
+function armor() {
+  const metals = [
+    ['#27148f','#6136ff','#ad90ff','#ff60ec'],
+    ['#102793','#256aff','#74ceff','#9b79ff'],
+    ['#053782','#00aeff','#7dffff','#4f83ff'],
+    ['#005aaa','#00dcff','#bdffff','#00eaff'],
+    ['#751468','#ff369c','#ffd6c2','#fa79ff'],
+    ['#9a2515','#ff6012','#ffcd86','#ff4c41'],
+    ['#9d3b08','#ff9809','#fff095','#ff7310'],
+    ['#a74908','#ffbc1c','#fffab1','#ffae16'],
+  ];
+  return metals.map(([shade, body, gloss, lip]) =>
+    Array.from({ length: 11 }, (_, i) => sprite(16, c => {
+      const k = .29 + .042 * i;
+      const g = c.createLinearGradient(0, -12, 0, 12);
+      for (const [u, color] of [
+        [0, '#afffff'], [.047, '#57dffb'], [.109, body], [.14, shade],
+        [k - .14, body], [k - .069, gloss], [k, '#ffffe4'], [k + .07, gloss],
+        [k + .155, body], [.87, shade], [.931, lip], [1, '#ff99be'],
+      ]) g.addColorStop(u, color);
+      // Local +x points towards the head. The two rim rails are continuous,
+      // while the swept seam tapers to a recessed point on the dorsal line.
+      const shell = 'M11 -12 Q15 0 11 12 L-6 12 Q-5 6 -10 0 Q-5 -6 -6 -12 Z';
+      vector(c, shell, g);
+      for (let j = 0; j < 2; j++) {
+        c.scale(1,-1);
+        vector(c,'M-6 10 Q-3 7 -1 4 L5 5 L-2 8 Z','#23033838');
+        vector(c,'M-4 9 L0 7 L7 6 L4 8 Z',gloss + 'aa');
+        vector(c,'M-10 0 Q-5 6 -6 12 L-3 8 Q-4 3 -10 0 Z',shade + 'c9');
+        vector(c,'M-10 0 Q-5 6 -6 12 Q-6 6 -10 0 Z',lip,gloss,.68);
+        vector(c,'M-9 0 L-3 2 L-6 2 Z',gloss);
+        light(c,0,10.4,14,j ? '#ff38bd' : '#28ebff', .23 + .4 * (j ? i/10 : 1-i/10),4.6);
+      }
+      vector(c,'M-10 0 L-3 -1.1 L3 0 L-3 1.1 Z',gloss);
+      vector(c,'M-10 0 L-3 -.47 L7 0 L-3 .47 Z','#ffffe9');
+    })));
+}
+
+// Interrupted, independent lock and aperture layers for incoming enemies.
+function gate(color, outer) {
+  return sprite(49, c => {
+    for (let i = 0; i < (outer ? 4 : 3); i++) {
+      c.rotate(TAU / (outer ? 4 : 3));
+      if (outer) {
+        vector(c,'M-10 -37 L-5 -41 L5 -41 L10 -37 M0 -45 V-34',null,color,1.7);
+        vector(c,'M-3 -37 L0 -32 L3 -37 Z','#e8ffff');
+        for (let j = 0; j < 5; j++) {
+          c.rotate(.095);
+          c.fillStyle = color;
+          c.fillRect(0,-39,1.2, j ? 2.6 : 4);
+        }
+        c.rotate(-.475);
+      } else {
+        vector(c,'M-4 -30 L-2 -2 L2 -6 L5 -30 Z',color+'55');
+        vector(c,'M0 -32 L-.6 -12 L.6 -12 Z','#d8ffff');
+      }
+      c.beginPath();
+      c.arc(0,0,outer ? 36 : 29,.24,outer ? 1.25 : 1.88);
+      c.strokeStyle = color;
+      c.lineWidth = outer ? 1.25 : 2.55;
+      c.stroke();
+      c.beginPath();
+      c.arc(0,0,outer ? 34 : 25,.46,outer ? .96 : 1.39);
+      c.strokeStyle = '#daffffc4';
+      c.lineWidth = .85;
+      c.stroke();
+    }
+  });
+}
+
 function makeSprites() {
   return {
     gas: [gasDisk(0), gasDisk(1)],
     head: sprite(27, paintHead),
-    hunter: sprite(23, c => {
-      vector(c,'M20 0 L-1 -14 L-16 0 L-1 14 Z','#062a23','#07112599',3.2);
-      vector(c,'M20 0 L-1 -14 L-16 0 L-1 14 Z','#062a23','#95ff46',1.75);
-      vector(c,'M19 0 L-6 -6 L-1 -13 Z M-1 13 L-6 6 L19 0 Z','#4edf12');
-      vector(c,'M-1 -13 L-15 0 L-6 -6 Z','#c7ff9d');
-      vector(c,'M-1 13 L-15 0 L-6 6 Z','#189b49');
-      vector(c,'M11 0 L-8 -6 L-4 0 L-8 6 Z','#031a2a','#90ff4c',1.2);
-      vector(c,'M-3 -2.5 L5 0 L-3 2.5 Z','#deffac');
-      vector(c,'M-10 -9 L-19 0 L-10 9',null,'#3fff51',1.45);
+    gates: Object.fromEntries(Object.entries(enemyLight).map(([name, color]) =>
+      [name, [gate(color, true), gate(color, false)]])),
+    gyro: sprite(9, c => {
+      for (let j = 0; j < 3; j++) {
+        c.rotate(TAU / 3);
+        vector(c, 'M-5 -4 L-2 -7 L4 -6 L1 -4 Z', '#deffff');
+        vector(c, 'M0 -3.9 L3 1 L0 .5 Z', '#a1eeff');
+      }
+      circle(c,0,0,1.55,'#ffffcf',.7,'#fffbe8');
     }),
-    weaver: sprite(22, c => {
-      const shell = 'M0 -18 L16 -5 L10 13 L-10 13 L-16 -5 Z';
-      vector(c, shell, '#07417c','#040b2b99',3);
-      vector(c, shell, null,'#6bf5ff',1.85);
-      vector(c,'M0 -17 L-7 1 L-15 -5 Z M-7 1 L10 12 L-10 12 Z','#1beaff');
-      vector(c,'M0 -17 L7 1 L-7 1 Z M7 1 L15 -5 L10 12 Z','#0c2f71','#88faff',1.1);
-      vector(c,'M-14 -5 L-6 -3 L0 -16 Z','#acfaff');
-      vector(c,'M0 -9 L8 -1 L0 8 L-8 -1 Z','#041330','#0aceff',1.2);
-      vector(c,'M0 -5 L4 -1 L0 4 L-4 -1 Z','#9dfcff');
+    hunter: sprite(22, c => {
+      // A split ram with twin green turbines and a recessed glass canopy.
+      vector(c,'M20 0 L1 -12 L-13 -10 L-9 0 L-13 10 L1 12 Z','#033632','#66ff32',1.6);
+      for (let i = 0; i < 2; i++) {
+        c.scale(1,-1);
+        vector(c,'M20 0 L-5 15 L-13 12 L-6 6 Z','#31c62b','#a3ff42',1.2);
+        vector(c,'M19 0 L-6 6 L-13 12 L2 6 Z','#d9ff9d');
+        vector(c,'M6 6 L-6 13 L-9 12 L-2 9 Z','#08743e');
+        vector(c,'M-7 6 L-18 7 L-14 3 L-6 2 Z','#48ff6d');
+        vector(c,'M-10 4 L-20 5 L-11 6 Z','#ecffd3');
+      }
+      vector(c,'M13 0 L-1 -7 L-9 -4 L-9 4 L-1 7 Z','#051d30','#87ff55',1.05);
+      vector(c,'M11 0 L4 -3 L6 0 L4 3 Z','#85ff26');
     }),
-    pinwheel: sprite(28, c => {
+    weaver: sprite(21, c => {
+      vector(c,'M0 -19 L18 0 L0 19 L-18 0 Z','#031c4f','#1be5ff',1.6);
+      for (let j = 0; j < 4; j++) {
+        c.rotate(TAU / 4);
+        vector(c,'M0 -19 L8 -11 L4 -7 L-6 -8 Z','#098bc4','#37faff',1);
+        vector(c,'M0 -19 L-6 -8 L-8 -11 Z','#cefaff');
+        vector(c,'M1 -16 L6 -11 L0 -9 L-3 -10 Z','#00dcff');
+        vector(c,'M-4 -8 L2 -8 L7 -11 L4 -6 Z','#63ffff');
+      }
+    }),
+    pinwheel: sprite(24, c => {
       for (let i = 0; i < 4; i++) {
         c.rotate(Math.PI / 2);
-        const blade = 'M0 0 L3 -17 L16 -17 L7 -8 Z';
-        vector(c, blade, '#570c75','#10032588',3);
-        vector(c, blade, null,'#ff76e9',1.7);
-        vector(c,'M1 -2 L4 -16 L9 -13 Z','#ff24be');
-        vector(c,'M3 -17 L16 -17 L9 -13 Z','#ffadf4');
-        vector(c,'M-1 -20 L12 -20 L15 -19',null,'#ff38fe',1.35);
+        vector(c,'M-2 -4 Q-6 -18 7 -20 L17 -16 L8 -13 L4 -3 Z','#480d63','#ff3ee5',1.65);
+        vector(c,'M-2 -7 Q-4 -19 8 -19 L3 -15 Z','#ff72f4');
+        vector(c,'M0 -7 L4 -16 L15 -16 L6 -13 Z','#ff00b4');
+        vector(c,'M2 -16 L7 -20 L17 -16 Z','#ffe3fd');
+        vector(c,'M-1 -9 L5 -14 L2 -7 Z','#ff78e0');
       }
-      vector(c,'M-7 0 L0 7 L7 0 L0 -7 Z','#24072e','#ff42e1',1.4);
-      vector(c,'M-3 0 L0 3 L3 0 L0 -3 Z','#ffb5ff');
+      circle(c,0,0,7.7,'#ff33e2',1.6,'#330739');
     }),
     conduit: sprite(23, c => {
       for (let i = 0; i < 3; i++) {
@@ -194,41 +279,56 @@ function makeSprites() {
       circle(c,0,0,6,'#e579ff',1.8,'#22053a');
       circle(c,0,0,2,'#fff0fe',1,'#fc89fc');
     }),
-    segment: sprite(13, c => {
-      vector(c,'M10 0 L-5 -8 L-9 -5 L-6 0 L-9 5 L-5 8 Z','#340524','#12062699',2);
-      vector(c,'M10 0 L-5 -8 L-9 -5 L-6 0 L-9 5 L-5 8 Z','#340524','#ff4054',1.48);
-      vector(c,'M9 0 L-5 -7 L-7 -4 Z','#ff9a6f');
-      vector(c,'M8 0 L-5 7 L-7 4 Z','#dc142d');
-      vector(c,'M3 0 L-4 -2 L-4 2 Z','#ffce72');
+    segment: sprite(12, c => {
+      vector(c,'M10 0 L-3 -7 L-10 -4 L-8 0 L-10 4 L-3 7 Z','#62042a','#ff4746',1.5);
+      for (let i=0; i<2; i++) {
+        c.scale(1,-1);
+        vector(c,'M9 0 L-8 11 L-4 6 L-10 5 L-3 3 Z','#ef133a','#ff5036',.85);
+        vector(c,'M7 0 L-5 7 L-2 3 Z','#ffb783');
+      }
+      vector(c,'M6 0 L-3 -3 L-8 0 L-3 3 Z','#1c072e','#ff2545',1);
+      vector(c,'M3 0 L-6 -1 L-6 1 Z','#ff9263');
     }),
-    jaw: sprite(23, c => {
-      const jaw = 'M20 -8 L11 0 L20 8 L4 10 L-11 17 L-6 5 L-13 0 L-6 -5 L-11 -17 L4 -10 Z';
-      vector(c,jaw,'#490423','#12062699',3);
-      vector(c,jaw,null,'#ff604b',1.8);
+    jaw: sprite(25, c => {
+      const jaw = 'M22 -8 L10 0 L22 8 L4 10 L-12 17 L-6 5 L-15 0 L-6 -5 L-12 -17 L4 -10 Z';
+      vector(c,jaw,'#490423','#ff604b',1.8);
       for (let i = 0; i < 2; i++) {
         c.scale(1,-1);
-        vector(c,'M17 8 L4 9 L-8 14 L-3 6 L8 4 Z','#ea152a');
+        vector(c,'M19 8 L4 9 L-9 15 L-3 6 L8 4 Z','#ea152a');
         vector(c,'M-3 6 L16 8 L7 5 Z','#ffbf72');
+        vector(c,'M22 8 L7 4 L12 0 Z','#ff6825');
+        vector(c,'M6 9 L0 9 L-8 14 Z','#ffedb1');
       }
-      vector(c,'M9 -4 L4 0 L9 4 L-8 0 Z','#ff572d','#ffb677',1.1);
+      circle(c,-2,0,6,'#ff492c',1.55,'#26061f');
     }),
-    sovereign: sprite(48, c => {
+    sovereign: sprite(49, c => {
+      circle(c,0,0,31,'#ff482f',2,'#440c2e');
       for (let i=0; i<8; i++) {
         c.rotate(TAU/8);
-        vector(c,'M0 -42 L10 -23 L0 -10 L-10 -23 Z','#360f27','#ff8943',2);
-        vector(c,'M-8 -23 L0 -40 L-1 -26 L0 -14 Z','#ff4b1d');
-        vector(c,'M-2 -28 L0 -39 L8 -23 Z','#ffd067');
-        vector(c,'M-3 -22 L0 -26 L3 -22 L0 -18 Z','#ff7938');
+        vector(c,'M0 -45 L11 -27 L4 -15 L-8 -17 L-11 -27 Z','#601433','#ff8943',1.65);
+        vector(c,'M-9 -27 L0 -44 L-2 -29 L0 -18 Z','#ff4b1d');
+        vector(c,'M-2 -31 L0 -43 L9 -27 Z','#ffd067');
+        vector(c,'M0 -34 L6 -25 L0 -19 L-5 -25 Z','#260d2a','#ff571e',1.45);
+        vector(c,'M0 -30 L3 -25 L0 -22 L-3 -25 Z','#ffb125');
+        vector(c,'M-8 -26 L-1 -18 L-6 -19 Z','#fffbb1');
+        vector(c,'M-10 -32 L-5 -40',null,'#ff4622',1.35);
       }
-      circle(c,0,0,15,'#ffc768',2,'#250522');
-      circle(c,0,0,9,'#ee3920',3);
-      vector(c,'M-6 0 L0 -6 L6 0 L0 6 Z','#ffcf5c');
+      circle(c,0,0,17,'#ff332c',2,'#23042b');
+      circle(c,0,0,12,'#ffc768',1.8);
     }),
-    energy: sprite(22, c => {
-      light(c,0,0,21,'#ff9300');
-      vector(c,'M0 -9 L2 -2 L7 0 L2 2 L0 9 L-2 2 L-7 0 L-2 -2 Z','#fff292');
-      circle(c,0,0,2,'#fffa6d',1,'#ffffff');
-    }),
+    energy: [0,1,2].map(kind => sprite(12, c => {
+      light(c,0,0,12,kind === 1 ? '#ffb210' : '#ff8306',.89);
+      if (kind === 2) {
+        vector(c,'M0 -10 L6 -1 L0 10 L-6 1 Z','#ff8700','#ffd64c',.8);
+        vector(c,'M-6 1 L0 -10 L0 0 Z M6 -1 L0 10 L0 0 Z','#fff67b');
+      } else {
+        vector(c,'M0 -10 L3 -2 L8 0 L3 2 L0 10 L-3 2 L-8 0 L-3 -2 Z','#ff9300');
+      }
+      if (kind === 1) c.scale(.69,1.23);
+      vector(c,'M0 -8 L4 0 L0 8 L-4 0 Z','#ffdc43','#ffe991',.78);
+      vector(c,'M0 -8 L0 1 L-4 0 Z M0 8 L0 1 L4 0 Z','#fffdeb');
+      vector(c,'M0 -5 L1 -1 L8 0 L1 1 L0 5 L-1 1 L-8 0 L-1 -1 Z','#ffffe7');
+    })),
     nova: sprite(18, c => {
       circle(c,0,0,12,'#ffcc44',1.4,'#48290b');
       for (let i=0; i<6; i++) {
@@ -239,26 +339,7 @@ function makeSprites() {
     drive: sprite(18,c => {
       vector(c,'M3 -14 L-10 2 L-2 2 L-5 14 L10 -3 L2 -3 Z','#ffd041','#ffffff',1.2);
     }),
-    scales: [
-      ['#6442ff', '#291374', '#b694ff'], ['#3561ff', '#111c71', '#84adff'],
-      ['#098dff', '#033570', '#8deaff'], ['#00ceff', '#01508b', '#8dfcff'],
-      ['#17edff', '#006899', '#beffff'], ['#ff4e22', '#7a1927', '#ffa663'],
-      ['#ff8a0c', '#81310d', '#ffd971'], ['#ffbf11', '#904507', '#ffec86'],
-      ['#ffdb48', '#ae630b', '#fff9b1'], ['#e72d98', '#530f57', '#ff9cc1'],
-      ['#a733f0', '#381369', '#f88fff'],
-    ].map(([edge, shade, spec]) => [-1, 1].map(side => sprite(19, c => {
-      c.scale(1, side);
-      // Overlapping lamella, recessed trailing joint and two beveled rails.
-      const plate = 'M10 0 Q10 -8 3 -11 L-6 -12 L-14 -7 Q-9 -5 -11 0 Q-9 5 -14 7 L-6 12 L3 11 Q10 8 10 0';
-      vector(c, plate, shade, '#070e29', 1.15);
-      vector(c, 'M9 0 Q8 -8 3 -10 L-6 -11 L-13 -7 Q-5 -5 -9 0 Q-5 5 -13 7 L-6 11 L3 10 Q8 8 9 0', edge);
-      vector(c, 'M9 0 L3 10 L-6 11 L-13 7 Q-6 6 -9 0 Z', '#0916384a');
-      vector(c, 'M7 -4 L3 -10 L-6 -11 L-13 -7 L-5 -8 Z', spec);
-      vector(c, 'M-9 -5 Q0 -5 2 0 Q0 5 -9 5 L-6 3 L-10 0 L-6 -3 Z', shade);
-      vector(c, 'M-10 -4 Q-4 -3 -2 0 Q-4 3 -10 4 L-8 0 Z', '#051032');
-      vector(c, 'M-11 0 Q-6 -3 0 0 Q-6 3 -11 0', spec);
-      vector(c, 'M-12 7 L-5 6 L2 8 L-6 10 Z', edge);
-    }))),
+    armor: armor(),
   };
 }
 
@@ -276,9 +357,13 @@ function drawEnemy(c, e, time, sprites) {
   const phase = e.phase || 0;
   const pulse = Math.sin(phase + time * 5);
   if (e.spawn > 0) {
-    c.globalAlpha = .5;
-    circle(c, x, y, 20 + e.spawn * 34, color, 1.6);
-    c.globalAlpha = Math.max(.15, .95 - e.spawn);
+    const [lock, iris] = sprites.gates[type];
+    const size = (type === 'hunter' ? .48 : type === 'sovereign' ? 1.52 : .83) * (.84 + .53 * e.spawn);
+    c.globalAlpha = type === 'hunter' ? .62 : .84;
+    light(c, x, y, 57 * size, color, .73);
+    stamp(c, lock, x, y, phase + time * 2.4, size);
+    stamp(c, iris, x, y, phase - time * 4.4, size * (1 + .13 * pulse));
+    c.globalAlpha = Math.max(.19, 1 - e.spawn);
   }
   if (type === 'well') {
     drawWell(c, e, time, sprites);
@@ -287,16 +372,39 @@ function drawEnemy(c, e, time, sprites) {
     for (let i = body.length - 1; i > 0; i--) {
       const s = body[i], a = body[i-1];
       stamp(c, sprites.segment, s.x, s.y, Math.atan2(a.y - s.y, a.x - s.x), 1.09 - i / body.length * .41);
+      const spark = Math.cos(i * .89 - time * 9);
+      if (spark > .44) light(c, s.x, s.y, 6, '#fff676', spark * .89);
     }
     stamp(c, sprites.jaw, x, y, e.angle || 0);
+    stamp(c, sprites.gyro, x, y, -time * 6, .71);
   } else {
     const a = type === 'hunter' ? e.angle || 0 : time * (type === 'pinwheel' ? 3.7 : 1.45) + phase;
     stamp(c, sprites[type], x, y, a, 1 + .06 * pulse);
-    if (type === 'sovereign') {
+    const boss = type === 'sovereign';
+    const spin = phase - time * (boss ? 2.4 : type === 'pinwheel' ? 5.8 : 3.7);
+    const r = boss ? 33 : type === 'hunter' ? 9 : type === 'pinwheel' ? 18 : 13;
+    stamp(c, sprites.gyro, x, y, spin, boss ? 1.95 : type === 'hunter' ? .65 : .91);
+    if (boss) light(c, x, y, 27, color, .51 + .24 * pulse);
+    light(c, x + r * Math.cos(spin), y + r * Math.sin(spin), boss ? 14 : 6, '#fffad4', .85);
+    if (boss) {
       const bars = Math.min(12, e.hp || 0);
       for (let i = 0; i < bars; i++) {
         const angle = i * TAU / Math.max(4, bars) + time;
+        c.beginPath();
+        c.arc(x,y,48,angle-.32,angle+.32);
+        c.strokeStyle = '#ff6925';
+        c.lineWidth = 2.4;
+        c.stroke();
         circle(c,x + 48 * Math.cos(angle),y + 48 * Math.sin(angle),3,'#ff8f29',2,'#ffed8b');
+      }
+      if (e.attack === 'windup') {
+        c.save();
+        c.translate(x,y);
+        c.rotate(e.angle);
+        c.globalAlpha = .54 + .26 * pulse;
+        light(c, 132, 0, 183, '#ff4124', .85, 12);
+        vector(c,'M49 -1 L333 0 L49 1 Z','#ffac50');
+        c.restore();
       }
     }
   }
@@ -307,62 +415,133 @@ function drawEnemy(c, e, time, sprites) {
   c.globalAlpha = 1;
 }
 
-function drawSerpent(c, p, t, sprites) {
-  const { body, x, y, dash, overdrive } = p;
-  const color = overdrive ? '#ffac17' : '#00dbff';
-  c.save();
-  c.beginPath();
-  for (let i = 0; i < body.length; i++) {
-    const s = body[i];
-    c.lineTo(s.x, s.y);
-    if (i > 16 && !p.loopCooldown && distance(s, p) < 69) {
-      c.save();
-      c.strokeStyle = '#9bffff';
-      c.lineWidth = 1.6;
-      c.setLineDash([3,4]);
-      const tether = new Path2D();
-      tether.moveTo(x,y);
-      tether.lineTo(s.x,s.y);
-      c.stroke(tether);
-      c.restore();
-    }
+function drawOrb(c, o, t, sprites) {
+  const phase = o.phase ?? o.x * .31 + o.y * .17;
+  const seed = Math.sin(phase * 13.7);
+  const pulse = Math.sin(t * (4.6 + seed) + phase);
+  if (o.type !== 'energy') {
+    light(c,o.x,o.y,39,'#ff9209',.77);
+    stamp(c, sprites[o.type], o.x, o.y, .14 * pulse, 1 + .19 * pulse);
+    return;
   }
-  c.strokeStyle = overdrive ? '#b9420b' : '#1463e7';
-  c.lineWidth = dash ? 9 : 5;
-  c.stroke();
+  const scale = 1.025 + seed * .15 + pulse * .075;
+  const angle = phase + (.6 + seed * .25) * t;
+  const kind = Math.floor(Math.abs(phase) * 7.17) % 3;
+  stamp(c, sprites.energy[kind], o.x, o.y, angle, scale);
+  const orbit = phase * 3 + t * (2.1 + seed);
+  const x = o.x + Math.cos(orbit) * 10.5 * scale;
+  const y = o.y + Math.sin(orbit) * 8.5 * scale;
+  c.fillStyle = '#ffbe368a';
+  c.fillRect(x - 1.8, y - 1.8, 3.6, 3.6);
+  c.fillStyle = '#fff9bb';
+  c.fillRect(x - .85, y - .85, 1.7, 1.7);
+}
+
+// Twin fin jets retain some momentum as the nose turns away. Their base
+// stays attached to the thruster, while their tips sample older positions.
+function exhaust(c, p, t) {
+  const a = p.angle, scale = p.dash ? 1.26 : 1.08;
+  const dx = Math.cos(a), dy = Math.sin(a);
+  const turn = clamp((p.turnRate || 0) / 11, -1, 1);
+  const length = (p.dash ? 170 : 94) + 24 * Math.abs(turn);
+  const past = p.body[Math.min(p.body.length - 1, Math.round(length / 11))] || p;
+  c.save();
+  for (const side of [-1, 1]) {
+    const x = p.x - (18 * dx + side * 16 * dy) * scale;
+    const y = p.y - (18 * dy - side * 16 * dx) * scale;
+    const drift = (.24 + .09 * Math.sin(t * 17 + side)) * side;
+    const endX = (x - dx * length - dy * length * drift) * .54 + past.x * .46;
+    const endY = (y - dy * length + dx * length * drift) * .54 + past.y * .46;
+    const cx = x - (dx + dy * side * .11) * length * .52;
+    const cy = y - (dy - dx * side * .11) * length * .52;
+    const gold = side === 1;
+    for (let j = 0; j < 3; j++) {
+      const w = (j === 0 ? 7.5 : j === 1 ? 3.3 : 1.19) * scale;
+      c.fillStyle = j === 0 ? (gold ? '#ff86144a' : '#00dcff54')
+        : j === 1 ? (gold ? '#ffae17' : '#00eaff') : '#fffada';
+      c.beginPath();
+      c.moveTo(x + dy*w, y - dx*w);
+      c.quadraticCurveTo(cx + dy*w*.25, cy - dx*w*.25, endX, endY);
+      c.quadraticCurveTo(cx - dy*w*.25, cy + dx*w*.25, x - dy*w, y + dx*w);
+      c.fill();
+    }
+    c.beginPath();
+    c.moveTo(x - 4*dy*side, y + 4*dx*side);
+    c.quadraticCurveTo(cx - dy * side * 6,cy + dx * side * 6,endX - dy*side * 9,endY + dx*side * 9);
+    c.quadraticCurveTo(cx - dy * side * 4,cy + dx * side * 4,x - dy*side * 3,y + dx*side * 3);
+    c.fillStyle = gold ? '#ffdf69ca' : '#95faffde';
+    c.fill();
+    light(c, x, y, p.dash ? 32 : 21, gold ? '#ffac11' : '#00fbff', .91);
+    light(c, x, y, 7, '#ffffd5');
+  }
   c.restore();
+}
+
+function drawSerpent(c, p, t, sprites, lights) {
+  const { body, x, y, overdrive } = p;
+  // The strip runs from old to new. Cast an offset penumbra on earlier
+  // passes only, leaving the silhouette and adjacent joints unoutlined.
   for (let i = body.length - 1; i >= 1; i--) {
     const s = body[i], prev = body[i - 1], next = body[i + 1] || s;
     const f = 1 - i / body.length;
     const ax = prev.x - s.x, ay = prev.y - s.y, bx = s.x - next.x, by = s.y - next.y;
     const bend = (ax * by - ay * bx) / 121;
     const angle = Math.atan2(ay + by, ax + bx);
-    const spec = Math.sin(angle + 1.1) + bend * 1.6;
-    const pulse = Math.max(0, .74 * Math.cos(i * .38 - t * 7.5) + .26 * Math.cos(i * .19 - t * 3.75)) ** 3;
-    let index = Math.min(4, Math.floor(f * 5 + pulse));
-    if (overdrive) {
-      index = 5 + Math.min(3, Math.floor(f * 3.65 + pulse * .95));
-      if (f < .18) index = f < .065 ? 0 : f < .115 ? 10 : 9;
-    }
-    const scale = .36 + .78 * Math.sqrt(f) + .09 * pulse + (i % 5 === 0 ? .055 * f : 0);
-    // At a crossing, put the shadow on the older coil, just before laying
-    // down the younger one. Adjacent links never darken one another.
-    for (let j = i + 9; j < body.length; j++) {
-      const dx = body[j].x - s.x, dy = body[j].y - s.y;
-      if (dx * dx + dy * dy < 31 * 31) {
-        light(c, s.x + 3, s.y + 5, 31 * scale, '#01021b', .94);
-        break;
+    const nx = -Math.sin(angle), ny = Math.cos(angle);
+    const pulse = Math.max(0, Math.cos(i * .27 - t * 6.5)) ** 5;
+    const variation = Math.sin(i * 12.31) * .036;
+    const spec = -.67 * ny - .32 * nx + .72 * bend + .17 * Math.sin(i * .25 - t * 3.2);
+    const index = overdrive
+      ? (f < .065 ? 0 : f < .13 ? 4 : f < .32 ? 5 : f < .61 ? 6 : 7)
+      : Math.min(3, Math.floor(f * 4.5));
+    const scale = .24 + .86 * Math.sqrt(f) + .027 * pulse + variation;
+    // Project from four links ahead, before any of the upper coil is
+    // visible. This prevents self-shadowing on long parallel passes.
+    const caster = body[i - 4];
+    if (caster) {
+      for (let j = i + 4; j < body.length; j++) {
+        const dx = body[j].x - caster.x, dy = body[j].y - caster.y;
+        if (dx * dx + dy * dy < 28 * 28) {
+          light(c, caster.x + 3, caster.y + 6, 37 * scale, '#180b36', .71);
+          break;
+        }
       }
     }
-    stamp(c, sprites.scales[index][spec > 0 ? 1 : 0], s.x, s.y, angle, scale);
-    if (pulse > .11) {
-      light(c, s.x, s.y, 18 * scale, overdrive ? '#ffe074' : '#96faff', pulse * .95);
-      if (pulse > .68) light(c, s.x, s.y, 6 * scale, '#fffad5', pulse);
+    c.save();
+    c.translate(s.x,s.y);
+    c.rotate(angle);
+    c.scale(1 + variation, scale);
+    const plate = sprites.armor[index][clamp(Math.round(5 + spec * 5), 0, 10)];
+    // Tight 2x texture bounds avoid filtering the transparent corners.
+    c.drawImage(plate,10,7,42,50,-11,-12.5,21,25);
+    // Blue skylight and magenta under-light are replaced by the strongest
+    // incident source on each side, according to the local surface normal.
+    let top = .24, bottom = .24, sky, ground;
+    for (const l of lights) {
+      const dx = l.x - s.x, dy = l.y - s.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= l.range * l.range) continue;
+      const d = Math.sqrt(d2 + 64);
+      const power = l.power * (1 - d / l.range) * (dx * nx + dy * ny) / d;
+      if (-power > top) { top = -power; sky = l.color; }
+      if (power > bottom) { bottom = power; ground = l.color; }
     }
+    if (sky) light(c,0,-10.2,14,sky,Math.min(.98,top + pulse * .16),6);
+    if (ground) light(c,0,10.2,14,ground,Math.min(.98,bottom + pulse * .13),6);
+    if (pulse > .14) light(c,0,0,14,overdrive ? '#fff9a7' : '#c2ffff',pulse * .52,6);
+    c.restore();
   }
-  flare(c,x,y,dash ? 284 : 118,color,dash ? .89 : .64);
+  if (p.snarePreview) drawSnare(c, p.snarePreview, t);
+  exhaust(c, p, t);
   if (p.invulnerable > 0 && p.invulnerable < 2.2) {
-    circle(c, x, y, 31 + Math.sin(t * 10) * 2, '#a0faffaa', 1.2);
+    for (let j = 0; j < 3; j++) {
+      const start = t * 2 + j * TAU / 3;
+      c.beginPath();
+      c.arc(x,y,31 + Math.sin(t * 10) * 2,start,start + 1.59);
+      c.strokeStyle = '#a0faffbd';
+      c.lineWidth = 1.45;
+      c.stroke();
+    }
   }
 }
 
@@ -385,7 +564,7 @@ export class Renderer {
     const previous = this.grid;
     const sameSize = previous && previous.w === g.w && previous.h === g.h &&
       previous.bg.width === width && previous.bg.height === height;
-    this.grid = new Grid(g.w, g.h, width, height, sameSize ? previous.bg : null);
+    this.grid = new Grid(g.w, g.h, width, height, sameSize ? previous : null);
     this.backgroundPhase = 0;
     this.refreshLights = false;
     this.fx = new VFX(g.mode === 'attract', g.w, g.h);
@@ -393,8 +572,8 @@ export class Renderer {
   }
 
   update(g, dt) {
-    this.grid.update(g);
     this.fx.update(g, dt);
+    this.grid.update(g, this.fx);
     // Give the first frame of a large impact its matching colored flash.
     if (g.events.some(e => e.type === 'nova' || e.type === 'enclosure_detonate' ||
         e.type === 'player_hit' || e.type === 'overdrive')) this.refreshLights = true;
@@ -414,7 +593,7 @@ export class Renderer {
     if (phase !== 1) {
       const field = this.field;
       field.setTransform(field.canvas.width / g.w, 0, 0, field.canvas.height / g.h, 0, 0);
-      this.grid.draw(field, g);
+      this.grid.draw(field, g, fx.lights);
     }
     c.save();
     c.resetTransform();
@@ -424,11 +603,7 @@ export class Renderer {
     else this.bloom.project(c, g);
     this.refreshLights = false;
     this.backgroundPhase = phase === 1 ? 2 : 1;
-    for (const o of g.orbs) {
-      const pulse = Math.sin(g.time * 4.6 + o.phase);
-      if (o.type !== 'energy') light(c,o.x,o.y,39,'#ff9209',.77);
-      stamp(c, sprites[o.type], o.x, o.y, .14 * pulse, 1 + .19 * pulse);
-    }
+    for (const o of g.orbs) drawOrb(c, o, g.time, sprites);
     // Pulse energy toward shielded bosses along the surviving satellite links.
     for (const e of g.enemies) {
       if (!e.core || e.core.dead || e.spawn) continue;
@@ -448,7 +623,7 @@ export class Renderer {
       stamp(c, sprites.head, ghost.x, ghost.y, ghost.angle, 1.33);
     }
     c.globalAlpha = 1;
-    drawSerpent(c, g.player, g.time, sprites);
+    drawSerpent(c, g.player, g.time, sprites, fx.lights);
     // Keep the steering point legible through chain detonations.
     const p = g.player;
     stamp(c, sprites.head, p.x, p.y, p.angle, p.dash ? 1.26 : 1.08);
