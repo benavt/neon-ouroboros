@@ -1,7 +1,10 @@
 export const STEP = 1 / 60;
 export const TAU = Math.PI * 2;
-export const WAVE_DURATION = 20;
+export const WAVE_DURATION = 17;
 export const LINK = 11;
+export const SNARE_RANGE = 190;
+export const SNARE_RADIUS = 26;
+export const SNARE_LINKS = 14;
 export const DASH_COST = 30;
 export const CHARGE_MAX = 90;
 export const COMBO_TIME = 4;
@@ -9,6 +12,7 @@ export const COMBO_MAX = 32;
 export const GRAZE_WINDOW = 1.65;
 export const SHIELD_STEP = 250000;
 export const NODE_ORBIT = 76;
+export const BOSS_MARGIN = 134;
 export const SHIELDS = 3;
 export const MAX_NOVAS = 3;
 

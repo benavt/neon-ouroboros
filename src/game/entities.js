@@ -1,4 +1,4 @@
-import { CHARGE_MAX, LINK, NODE_ORBIT, SHIELDS, TAU, TYPES, clamp, distance, turn } from './config.js';
+import { BOSS_MARGIN, CHARGE_MAX, LINK, NODE_ORBIT, SHIELDS, TAU, TYPES, clamp, distance, turn } from './config.js';
 
 function chain(x, y, angle, count, spacing, bend) {
   const knots = [{ x, y }];
@@ -44,7 +44,7 @@ export function serpent(w, h, demo) {
       ? -i * 0.038 - 0.42 * Math.sin(i / 5)
       : 1.04 * Math.sin(i / 6) - 0.04),
     charge: CHARGE_MAX, shields: SHIELDS, novas: 2, invulnerable: 2.1,
-    dash: 0, cooldown: 0, loopCooldown: 0, overdrive: 0, drive: 0, arcTimer: 0,
+    dash: 0, cooldown: 0, loopCooldown: 0, snarePreview: null, overdrive: 0, drive: 0, arcTimer: 0,
   };
 }
 
@@ -100,8 +100,8 @@ function moveBoss(g, e, dt, bearing) {
     e.angle = turn(e.angle, bearing + strafe, dt * 2.6);
   }
   const travel = (sweep ? 315 : e.speed) * dt;
-  e.x = clamp(e.x + Math.cos(e.angle) * travel, 134, g.w - 134);
-  e.y = clamp(e.y + Math.sin(e.angle) * travel, 134, g.h - 134);
+  e.x = clamp(e.x + Math.cos(e.angle) * travel, BOSS_MARGIN, g.w - BOSS_MARGIN);
+  e.y = clamp(e.y + Math.sin(e.angle) * travel, BOSS_MARGIN, g.h - BOSS_MARGIN);
 }
 
 export function moveEnemy(g, e, dt) {
@@ -142,7 +142,7 @@ export function moveEnemy(g, e, dt) {
       break;
     case 'weaver':
       if (e.pincerUntil > g.time) {
-        target = e.angle;
+        target = e.angle + (e.pincerTurn || 0) * dt;
         speed *= 1.55;
       } else {
         target += Math.sin(phase * 1.5) * 1.45;

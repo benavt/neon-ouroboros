@@ -8,39 +8,61 @@ function add(g, type, x, y, angle, spawning = true) {
   return e;
 }
 
+// Walk a curved tangent with a changing stride. Longer ribbons split into
+// a small cluster at the bend. Translate the whole path at the walls so
+// individual pickups never flatten into a row along the boundary.
+function ribbon(g, x, y, angle, n, bend) {
+  const points = [];
+  const cluster = n >= 5 ? Math.floor(n / 2) : -1;
+  for (let i = 0; i < n; i++) {
+    if (i === cluster) {
+      const offset = 25 * Math.sign(bend);
+      points.push({ x: x - Math.sin(angle) * offset, y: y + Math.cos(angle) * offset });
+      continue;
+    }
+    points.push({ x, y });
+    const stride = 22 + Math.random() * 17;
+    x += Math.cos(angle) * stride;
+    y += Math.sin(angle) * stride;
+    angle += bend * (.7 + Math.random() * .6);
+  }
+  const xs = points.map(p => p.x), ys = points.map(p => p.y);
+  const dx = clamp(0, 38 - Math.min(...xs), g.w - 38 - Math.max(...xs));
+  const dy = clamp(0, 45 - Math.min(...ys), g.h - 45 - Math.max(...ys));
+  for (const p of points) g.orbs.push(orb(p.x + dx, p.y + dy));
+}
+
 export function populate(g) {
   // The opening formation leaves a clean launch lane and two early loop targets.
   const formation = [
-    ['well', .79, .26], ['well', .18, .72],
-    ['centipede', .265, .30, .32], ['centipede', .78, .68, 3.55],
-    ['weaver', .10, .43], ['weaver', .37, .82], ['weaver', .92, .5],
+    ['well', .775, .215], ['well', .18, .72],
+    ['centipede', .265, .30, .32], ['centipede', .81, .62, 3.92],
+    ['weaver', .085, .43], ['weaver', .38, .86], ['weaver', .91, .36],
     ['pinwheel', .33, .15], ['pinwheel', .63, .78], ['pinwheel', .89, .83],
     ['pinwheel', .065, .59], ['pinwheel', .68, .39],
     ['hunter', .43, .225], ['hunter', .47, .18], ['hunter', .49, .24],
-    ['hunter', .69, .56], ['hunter', .73, .52], ['hunter', .74, .60],
-    ['hunter', .29, .61], ['hunter', .25, .55], ['hunter', .26, .65],
+    ['hunter', .675, .55], ['hunter', .705, .495], ['hunter', .75, .47],
+    ['hunter', .305, .60], ['hunter', .255, .545], ['hunter', .26, .65],
   ];
   for (const [type, u, v, a] of formation) add(g, type, u * g.w, v * g.h, a, false);
-  for (const [u, v, angle, n] of [
-    [.55,.48,-.55,5], [.74,.85,-.3,4], [.075,.27,-.6,4], [.31,.72,-.4,4],
-    [.89,.36,1.35,3], [.48,.73,1.9,4], [.18,.43,.45,3],
+  for (const [u, v, angle, n, bend] of [
+    [.55,.48,-.82,6,.28], [.71,.86,-.07,4,-.42], [.075,.27,-.92,3,.53],
+    [.30,.76,-.87,5,.45], [.905,.45,1.12,3,.46], [.515,.71,1.37,3,.55],
+    [.17,.43,.62,3,-.45],
   ]) {
-    for (let i = 0; i < n; i++) {
-      const a = angle + i * 0.12;
-      g.orbs.push(orb(u * g.w + 28 * i * Math.cos(a), v * g.h + 28 * i * Math.sin(a)));
-    }
+    ribbon(g, u * g.w, v * g.h, angle, n, bend);
   }
   g.orbs.push(orb(g.w * .56, g.h * .16, 'drive'), orb(g.w * .09, g.h * .81, 'nova'));
 }
 
 // Keep the best separated fallback on crowded boards, never the last roll.
-function spawnPoint(g, margin, safe = 295) {
+function spawnPoint(g, margin, safe = 295, separation = 78) {
   let best, merit = -Infinity;
   for (let i = 0; i < 18; i++) {
     const spot = { x: margin + Math.random() * (g.w - margin * 2),
       y: margin + Math.random() * (g.h - margin * 2) };
     let clearance = distance(spot, g.player) - safe;
-    for (const e of g.enemies) clearance = Math.min(clearance, distance(spot, e) - 78);
+    for (const e of g.enemies) clearance = Math.min(clearance, distance(spot, e) - separation);
     if (clearance >= 0) return spot;
     if (clearance > merit) { best = spot; merit = clearance; }
   }
@@ -48,23 +70,29 @@ function spawnPoint(g, margin, safe = 295) {
 }
 
 function apex(g) {
-  const { x, y } = spawnPoint(g, 145, 365);
+  const { x, y } = spawnPoint(g, 145, 365, 155);
   const core = add(g, 'sovereign', x, y);
+  core.spawn = 1.15;
   for (let i = 0; i < 4; i++) {
     const offset = i * TAU / 4;
     const node = add(g, 'pinwheel', x + Math.cos(offset) * NODE_ORBIT, y + Math.sin(offset) * NODE_ORBIT);
-    Object.assign(node, { core, offset });
+    Object.assign(node, { core, offset, spawn: core.spawn });
   }
 }
 
-function train(g, n) {
+function train(g, n, chase) {
   const span = (n - 1) * 17;
-  const { x, y } = spawnPoint(g, span + 36, 270 + span);
+  const { x, y } = spawnPoint(g, span + 46, 270 + span);
   const a = Math.atan2(g.player.y - y, g.player.x - x);
+  const bend = Math.random() < .5 ? -1 : 1;
   let leader = null;
   for (let i = 0; i < n; i++) {
     const offset = span - i * 34;
-    const e = add(g, 'hunter', x + Math.cos(a) * offset, y + Math.sin(a) * offset, a);
+    const side = bend * 42 * Math.sin(i * Math.PI / (n - 1));
+    const type = chase && !leader ? 'weaver' : 'hunter';
+    const e = add(g, type, x + Math.cos(a) * offset - Math.sin(a) * side,
+      y + Math.sin(a) * offset + Math.cos(a) * side, a);
+    e.spawn += i * .055;
     e.leader = leader;
     leader = e;
   }
@@ -72,9 +100,10 @@ function train(g, n) {
 
 function ring(g, n) {
   const center = spawnPoint(g, 130, 350);
-  const ring = { ...center, spin: g.wave % 2 ? 1.28 : -1.28, radius: 85, release: g.time + 3.3 };
+  const ring = { ...center, spin: Math.random() < .5 ? 1.28 : -1.28, radius: 85, release: g.time + 3.3 };
+  const phase = Math.random() * TAU;
   for (let i = 0; i < n; i++) {
-    const a = TAU * i / n;
+    const a = phase + TAU * i / n;
     add(g, 'pinwheel', center.x + Math.cos(a) * ring.radius,
       center.y + Math.sin(a) * ring.radius, a).ring = ring;
   }
@@ -82,17 +111,27 @@ function ring(g, n) {
 
 function pincer(g, n) {
   const p = g.player;
-  const horizontal = Math.min(p.x, g.w - p.x) > Math.min(p.y, g.h - p.y);
-  const length = horizontal ? g.w : g.h, width = horizontal ? g.h : g.w;
-  const middle = clamp(horizontal ? p.y : p.x, 130, width - 130);
-  for (const edge of [54, length - 54]) {
-    // A player tucked into a corner still gets an escape lane by the wall.
-    const close = Math.abs(edge - (horizontal ? p.x : p.y)) < 245;
-    const center = close ? (middle < width / 2 ? width - 125 : 125) : middle;
-    for (let i = 0; i < n; i++) {
-      const flank = center + (i - (n - 1) / 2) * 72;
+  const leadHorizontal = Math.random() < .5;
+  // Two adjacent, distant edges leave the near corner open. The smaller
+  // wing cuts across the larger wing's path a beat later.
+  for (let wing = 0; wing < 2; wing++) {
+    const horizontal = wing ? !leadHorizontal : leadHorizontal;
+    const length = horizontal ? g.w : g.h, width = horizontal ? g.h : g.w;
+    const low = (horizontal ? p.x : p.y) > length / 2;
+    const side = Math.random() < .5 ? -1 : 1;
+    const count = wing ? n - 1 : n + 1;
+    const margin = 70 + (count - 1) * 30;
+    const center = clamp((horizontal ? p.y : p.x) + side * (90 + Math.random() * 130),
+      margin, width - margin);
+    for (let i = 0; i < count; i++) {
+      const depth = 45 + 7 * i * i;
+      const edge = low ? depth : length - depth;
+      const flank = center + side * (i - (count - 1) / 2) * 60;
       const e = add(g, 'weaver', horizontal ? edge : flank, horizontal ? flank : edge);
-      e.pincerUntil = g.time + 2.6;
+      e.spawn += wing * .32 + i * .085;
+      e.pincerTurn = side * (low === horizontal ? 1 : -1) * .47;
+      e.angle -= e.pincerTurn * .92;
+      e.pincerUntil = g.time + e.spawn + 1.85;
     }
   }
 }
@@ -109,28 +148,28 @@ export function waves(g, dt) {
     // Keep one Apex encounter at a time. An undefeated boss retreats when
     // its successor arrives, without granting kills or dropping loot.
     if (boss) {
-      g.enemies = g.enemies.filter(e => e.type !== 'sovereign' && !e.core);
+      g.enemies = g.enemies.filter(e => e.fuse !== null || (e.type !== 'sovereign' && !e.core));
       apex(g);
     } else if (g.enemies.length <= 37) {
       if (g.wave % 3 === 2) pincer(g, 3);
       else ring(g, 6);
     }
-    g.spawnIn = boss ? 3.5 : 2;
+    g.spawnIn = boss ? 4.2 : 2;
   }
-  if (g.orbIn <= 0 && g.orbs.length < 30) {
+  if (g.orbIn <= 0 && g.orbs.length <= 27) {
     const { x, y } = spawnPoint(g, 100);
-    const a = Math.random() * TAU;
-    for (let i = 0; i < 4; i++) {
-      g.orbs.push(orb(x + 24 * i * Math.cos(a), y + 24 * i * Math.sin(a)));
-    }
-    g.orbIn = 1.3;
+    const n = Math.min(30 - g.orbs.length, 3 + Math.floor(Math.random() * 5));
+    const bend = (Math.random() < .5 ? -1 : 1) * (.26 + Math.random() * .28);
+    ribbon(g, x, y, Math.random() * TAU, n, bend);
+    g.orbIn = 1.05 + Math.random() * .55;
   }
-  // Reserve five slots for the next core and its satellites.
+  // Quiet the reinforcement cadence just before the Apex entrance.
+  if (g.wave % 3 === 2 && g.waveTime > WAVE_DURATION - 1.8) return;
   const limit = Math.min(24 + 3 * g.wave, 39);
   if (g.spawnIn > 0 || g.enemies.length >= limit) return;
   const count = type => g.enemies.filter(e => e.type === type).length;
   const pattern = g.pack++ % 6;
-  if (pattern === 0 || pattern === 3) train(g, Math.min(5 + g.wave, 8, 43 - g.enemies.length));
+  if (pattern === 0 || pattern === 3) train(g, Math.min(5 + g.wave, 8, 43 - g.enemies.length), pattern === 3);
   else if (pattern === 1 && count('well') < 2) {
     const { x, y } = spawnPoint(g, 130);
     add(g, 'well', x, y);
