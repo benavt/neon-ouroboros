@@ -6,7 +6,7 @@ const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const item = (e, life, props) => ({ x: e.x, y: e.y, life, duration: life, phase: Math.random() * TAU, ...props });
 
 const scoreFormat = new Intl.NumberFormat('en-US');
-const glows = new Map();
+const glows = new Map(), smallGlows = new Map();
 const ribbons = new Map();
 // Prepare at most one new atlas per quiet tick. Never pay for five new hues
 // on the first simultaneous detonation.
@@ -67,11 +67,143 @@ export function light(ctx, x, y, radius, color, alpha = 1, height = radius) {
     sprite.fillStyle = fill;
     sprite.fillRect(0, 0, 128, 128);
     glows.set(color, sprite.canvas);
+    const small = surface(32, 32);
+    small.drawImage(sprite.canvas, 0, 0, 32, 32);
+    smallGlows.set(color, small.canvas);
   }
   const opacity = ctx.globalAlpha;
   ctx.globalAlpha = opacity * alpha;
-  ctx.drawImage(glows.get(color), x - radius, y - height, radius * 2, height * 2);
+  const atlas = Math.max(radius, height) <= 25 ? smallGlows : glows;
+  ctx.drawImage(atlas.get(color), x - radius, y - height, radius * 2, height * 2);
   ctx.globalAlpha = opacity;
+}
+
+// Residual gas has a mottled rim. Bake the same low-frequency density map
+// per hue, then stretch and advect it in the small emission buffer.
+const clouds = new Map();
+function cloud(color) {
+  if (clouds.has(color)) return clouds.get(color);
+  const ctx = surface(64, 64);
+  const fog = ctx.createImageData(64, 64);
+  const rgb = parseInt(color.slice(1), 16);
+  for (let j = 0; j < 64; j++) {
+    for (let i = 0; i < 64; i++) {
+      const x = i / 32 - 1, y = j / 32 - 1;
+      const a = 4 * x + 1.3 * Math.sin(7 * y + Math.cos(x * 9));
+      const b = 6 * y + Math.sin(5 * x + Math.sin(13 * y));
+      const mist = .5 + .5 * Math.cos(2 * a + 1.8 * Math.sin(b) + .7 * Math.sin(a * 3 + b));
+      const k = (j * 64 + i) * 4;
+      fog.data[k] = (rgb >> 16) & 255;
+      fog.data[k+1] = (rgb >> 8) & 255;
+      fog.data[k+2] = rgb & 255;
+      fog.data[k+3] = 210 * Math.max(0, 1 - x*x - y*y) ** 1.6 * (.13 + .87 * mist);
+    }
+  }
+  ctx.putImageData(fog, 0, 0);
+  clouds.set(color, ctx.canvas);
+  return ctx.canvas;
+}
+
+// Sample a few uneven jets at ignition. Keep their directions fixed through
+// hitstop and time dilation, independently of subsequent steering.
+function spray(e, player, type, density) {
+  const dx = e.x - player.x, dy = e.y - player.y;
+  let seed = (e.x * 271 + e.y * 739 + (e.batchId || 0) * 4159) | 0;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const angle = (dx * dx + dy * dy > 64 ? Math.atan2(dy, dx) : player.angle || 0) + (random() - .5) * .47;
+  const hand = random() < .5 ? -1 : 1;
+  const major = type === 'shock', fan = type === 'fan', jet = type === 'jet';
+  const spread = major ? 1.75 : fan || jet ? .64 : 1.11;
+  const lobes = [angle, angle + hand * (.57 + random() * .49) * spread,
+    angle - hand * (.8 + random() * .67) * spread, angle + hand * (2.21 + random())];
+  const count = major ? 23 : jet ? 4 : Math.max(4, Math.round((fan ? 15 : type === 'crystal' ? 11 : 7) * density));
+  const rays = [];
+  for (let i = 0; i < count; i++) {
+    const prism = type === 'crystal' && i % 3 === 0;
+    const a = lobes[i % 7 === 6 ? 3 : i % 3] + (random() - .5) * (fan ? .45 : .68);
+    const travel = (84 + random() * 133) * (major ? 1.56 : jet ? .51 : 1) * (i % 7 === 6 ? .62 : 1);
+    rays.push({ x: Math.cos(a), y: Math.sin(a), travel, prism,
+      bend: prism ? 0 : (random() - .5 + (fan ? hand * .46 : 0)) * .32 / travel,
+      length: 45 + 50 * random(), delay: i ? random() * (fan ? .27 : .13) : 0,
+      speed: 1.02 + random() * .89, width: prism ? 3 + random() * 3 : .45 + random() * .72 });
+  }
+  return { angle, lobes, rays };
+}
+
+// Trace two points on a bent ballistic path. The quadratic control point
+// follows the same parabola so the tail tracks the tip through the turn.
+function needles(c, f, life) {
+  const plume = new Path2D(), tips = new Path2D();
+  const faces = f.type === 'crystal' ? new Path2D() : null;
+  for (const ray of f.rays) {
+    const u = (1 - life - ray.delay) * ray.speed;
+    if (u <= 0 || u >= 1) continue;
+    const { x, y, bend } = ray;
+    const d = ray.travel * u * (2 - u);
+    const b = Math.max(0, d - ray.length * Math.min(1, (1 - u) * 1.95));
+    const x0 = f.x + b * (x - y * bend * b), y0 = f.y + b * (y + x * bend * b);
+    const x1 = f.x + d * (x - y * bend * d), y1 = f.y + d * (y + x * bend * d);
+    const mx = f.x + (b + d) * .5 * x - y * bend * b * d;
+    const my = f.y + (b + d) * .5 * y + x * bend * b * d;
+    const w = ray.width * (1 - u * u);
+    plume.moveTo(x0, y0);
+    if (ray.prism) {
+      const ax = x1 - x * w * 3 - y * w, ay = y1 - y * w * 3 + x * w;
+      plume.lineTo(ax, ay);
+      plume.lineTo(x1, y1);
+      plume.lineTo(mx + y * w, my - x * w);
+      faces.moveTo(x0,y0);
+      faces.lineTo(ax,ay);
+      faces.lineTo(x1,y1);
+    } else {
+      plume.quadraticCurveTo(mx - y*w, my + x*w, x1 - y*w, y1 + x*w);
+      plume.quadraticCurveTo(mx + y*w, my - x*w, x0, y0);
+    }
+    const l = Math.min(16, (d - b) * .33);
+    tips.moveTo(x1 - l * (x - 2*y*bend*d), y1 - l * (y + 2*x*bend*d));
+    tips.lineTo(x1 - y, y1 + x);
+    tips.lineTo(x1 + x*2, y1 + y*2);
+    tips.lineTo(x1 + y, y1 - x);
+  }
+  c.globalAlpha = Math.min(1, life * 1.65);
+  c.fillStyle = f.color;
+  c.fill(plume);
+  if (f.type === 'shock' || f.type === 'fan') {
+    c.strokeStyle = f.color + '45';
+    c.lineWidth = 1.6;
+    c.stroke(plume);
+  }
+  if (faces) {
+    c.fillStyle = '#beffffc4';
+    c.fill(faces);
+  }
+  c.fillStyle = '#ffffeb';
+  c.fill(tips);
+  c.globalAlpha = life;
+}
+
+function kernel(c, f, life) {
+  const heat = Math.min(1, life * 1.36);
+  const r = (f.type === 'jet' ? 5 : f.type === 'shock' ? 14 : 8 + 2 * Math.sin(f.phase)) * heat;
+  c.save();
+  c.globalAlpha = heat;
+  c.translate(f.x, f.y);
+  c.rotate(f.angle);
+  light(c, r, 0, r * 6.7, f.color, .91, r * 3.8);
+  light(c, 0, 0, r * 3.2, '#fff6c0', .96, r * 2.25);
+  c.fillStyle = '#fffdee';
+  c.beginPath();
+  // Irregular incandescent splinters embedded in the hot gas.
+  for (let i = 0; i < 5; i++) {
+    const a = i * 2.4 + .38 * Math.sin(f.phase + i);
+    const d = r * (i === 0 ? 2.4 : .97 + .56 * Math.cos(f.phase + i * 9 + life * 10));
+    const x = Math.cos(a), y = Math.sin(a);
+    c.moveTo(-y*r*.43, x*r*.43);
+    c.lineTo(x*d, y*d);
+    c.lineTo(y*r*.43, -x*r*.43);
+  }
+  c.fill();
+  c.restore();
 }
 
 // Only enclosures, novas, boss breaks and clustered kills reach this pass.
@@ -79,12 +211,12 @@ export function light(ctx, x, y, radius, color, alpha = 1, height = radius) {
 // gradual falloff of the corona carry most of the apparent radiance.
 function ignition(c, f) {
   const t = f.life / f.duration;
-  const hot = Math.min(1, t * 1.72);
+  const hot = t ** 1.45;
   const r = f.radius * (.8 + .2 * t);
   c.save();
   c.globalAlpha = hot;
   light(c, f.x, f.y, r * .18, f.color, .86);
-  light(c, f.x, f.y, r, f.color, .88, 12);
+  light(c, f.x, f.y, r, f.color, .62, 8);
   light(c, f.x - .08 * r, f.y + 4, r * .64, f.color, .7, 2.2);
   const beam = c.createLinearGradient(f.x - r,f.y,f.x + r,f.y);
   for (const [u,color] of [[0,f.color+'00'],[.21,f.color],[.44,'#fffeec'],[.56,'#fffeec'],[.79,f.color],[1,f.color+'00']]) {
@@ -93,9 +225,9 @@ function ignition(c, f) {
   c.fillStyle = beam;
   c.beginPath();
   c.moveTo(f.x-r,f.y);
-  c.lineTo(f.x,f.y-1.9);
+  c.lineTo(f.x,f.y-1.25);
   c.lineTo(f.x+r,f.y);
-  c.lineTo(f.x,f.y+1.9);
+  c.lineTo(f.x,f.y+1.25);
   c.fill();
   light(c, f.x, f.y, r * .105, '#fff1ae', .84);
   light(c, f.x, f.y, 17, '#fffff7');
@@ -186,9 +318,14 @@ function shock(c, f, life, crowded) {
   const width = Math.min(.13*r, (major ? 8.3 : 3.9) * (.29 + .94 * life));
   c.save();
   c.translate(f.x,f.y);
+  if (major) {
+    c.rotate(f.angle);
+    c.translate(.09*r, 0);
+    c.scale(1.04, .92);
+  }
   // Everything is a filled, tapered surface. Keep enough samples even on
   // large fronts and dissolve the ends instead of cutting off a stroke.
-  const n = Math.max(18, Math.ceil(TAU * r / (count * 3.8)));
+  const n = Math.max(14, Math.ceil(TAU * r / (count * (crowded ? 7 : 5))));
   for (let j = 0; j < count; j++) {
     const seed = j * 28.7 + f.phase;
     const start = phase + (j + .035 * Math.sin(seed)) * TAU / count;
@@ -232,9 +369,9 @@ function shock(c, f, life, crowded) {
 function filaments(c, f, life, crowded) {
   const t = 1 - life, r = 133 * (1 - life ** 3);
   c.beginPath();
-  const arms = crowded ? 4 : 5;
+  const arms = crowded ? 3 : 4;
   for (let j = 0; j < arms; j++) {
-    const start = f.phase + j * TAU / arms + t * 3.7;
+    const start = f.lobes[j] + t * 3.7;
     const length = r * (.72 + .29 * Math.cos(j * 19.5 + f.phase));
     for (let i = 0; i <= 17; i++) {
       const u = i / 17, d = length * (.16 + .84 * u);
@@ -248,7 +385,14 @@ function filaments(c, f, life, crowded) {
       }
     }
   }
-  plasma(c, f.color, .72 + 1.1 * life, '#ffc9f8', crowded);
+  plasma(c, f.color, .72 + 1.1 * life, '#ffc9f8');
+  c.beginPath();
+  for (let j = 0; j < 3; j++) {
+    const a = f.lobes[j] + .22 * Math.sin(11*t+j);
+    const d = r * (1.18 - .19*j);
+    bolt(c, f.x, f.y, f.x + d*Math.cos(a), f.y + d*Math.sin(a), 14, j + t*72);
+  }
+  plasma(c, f.color, .96, '#ffeefc');
 }
 
 function cage(c, f, life) {
@@ -271,10 +415,79 @@ function cage(c, f, life) {
   c.globalAlpha = life;
   c.beginPath();
   for (let i = 0; i < 7; i++) {
-    const a = i * TAU / 7 + f.phase, d = (46 + 190 * t) * (1 + .24 * Math.sin(i * 24));
+    const a = f.angle + i * 2.39 + .39 * Math.sin(i), d = (46 + 190 * t) * (1 + .24 * Math.sin(i * 24));
     bolt(c, f.x, f.y, f.x + Math.cos(a) * d, f.y + Math.sin(a) * d, 17, t * 41 + i);
   }
   plasma(c, GOLD, .95 + .85 * life);
+}
+
+// Check the whole text box, including its outline, against the animated
+// silhouette. Allow for the unshaken UI pass, armor and 11-unit link spacing.
+function labelRoom(box, g, placed, shake) {
+  const { x, y, half, h } = box;
+  for (const other of placed) {
+    if (Math.abs(x - other.x) < half + other.half + 6 && Math.abs(y - other.y) < h + other.h + 6) return false;
+  }
+  const pad = 48 + Math.ceil(shake) * Math.SQRT2;
+  for (let i = -1; i < g.player.body.length; i++) {
+    const p = i < 0 ? g.player : g.player.body[i];
+    const margin = pad + (i < 0 ? 38 : 16);
+    const dx = Math.max(0, Math.abs(p.x - x) - half);
+    const dy = Math.max(0, Math.abs(p.y - y) - h);
+    if (dx * dx + dy * dy < margin * margin) return false;
+  }
+  return true;
+}
+
+function labelPosition(l, g, fx, placed, half, h, target) {
+  let best, cost = Infinity;
+  const tryPosition = (x, y, travel) => {
+    if (travel >= cost) return;
+    x = clamp(x, half + 10, g.w - half - 10);
+    const rail = x - half < 280 || x + half > g.w - 280;
+    y = clamp(y, (rail ? 125 : 102) + h, g.h - (rail ? 95 : 24) - h);
+    const box = { x, y, half, h };
+    if (!labelRoom(box, g, placed, fx.shake)) return;
+    // Prefer a nearby quiet patch over a bright emitter or incoming enemy.
+    for (const e of g.enemies) {
+      const r = e.spawn ? 55 : (e.radius || 14) + 14;
+      if (Math.abs(x-e.x) < half+r && Math.abs(y-e.y) < h+r) travel += 150;
+    }
+    for (const o of g.orbs) {
+      if (Math.abs(x-o.x) < half+14 && Math.abs(y-o.y) < h+14) travel += 44;
+    }
+    for (const a of fx.lights) {
+      const d = Math.max(0, Math.abs(x-a.x)-half) ** 2 + Math.max(0, Math.abs(y-a.y)-h) ** 2;
+      travel += Math.max(0, 1 - d / 9800) * 85 * a.power;
+    }
+    if (travel < cost) { cost = travel; best = box; }
+  };
+  // Keep a settled popup rising smoothly until its space is occupied.
+  if (l.anchorX != null) {
+    tryPosition(l.anchorX, target + l.offset, 0);
+    if (best && cost < 125) return best;
+  }
+  tryPosition(l.x, target, 0);
+  for (let r = 36; r < Math.min(cost, 390); r += 36) {
+    for (let j = 0; j < 12; j++) {
+      const a = j * TAU / 12;
+      tryPosition(l.x + r * Math.sin(a), target - r * Math.cos(a), r);
+    }
+  }
+  if (!best) {
+    // A tightly coiled player in a corner can block the entire local search.
+    const step = 2 * h + 8;
+    for (let y = 102 + h; y < g.h - h; y += step) {
+      for (let x = half + 10; x < g.w - half; x += step) {
+        tryPosition(x, y, Math.hypot(x - l.x, y - target));
+      }
+    }
+  }
+  if (best) {
+    l.anchorX = best.x;
+    l.offset = best.y - target;
+  }
+  return best;
 }
 
 export class VFX {
@@ -295,20 +508,25 @@ export class VFX {
     this.age = 0;
     this.drive = 0;
     this.density = 1;
+    this.player = { x: w / 2, y: h / 2, angle: 0 };
     if (demo) {
-      this.burst({x: w * .72, y: h * .19}, PINK, 90, 1.2);
-      this.burst({x: w * .28, y: h * .8}, GOLD, 80, 1.1);
+      for (const [u,v,color] of [[.72,.19,PINK],[.28,.8,GOLD]]) {
+        const pos = { x: w * u, y: h * v };
+        this.burst({ ...pos, ...spray(pos, this.player, 'fan', 1) }, color, 84, 1.16);
+      }
     }
   }
 
   burst(pos, color, count, power = 1, angle = 0, spread = TAU, shards = false) {
     const atlas = sheet(color);
-    const cluster = rand(0, TAU);
+    const lobes = pos.lobes;
     for (let i = 0; i < count; i++) {
-      const theta = spread === TAU && i % 3 ? cluster + (i % 7) * TAU / 7 + rand(-.23, .23)
+      const lobe = i % 10 < 5 ? 0 : i % 10 < 9 ? 1 + i % 2 : 3;
+      const theta = lobes ? lobes[lobe] + rand(-.44, .44)
         : angle + spread * (Math.random() - .5);
-      const shard = shards && i % 3 === 0;
-      const speed = (i % 7 === 0 ? rand(450, 790) : rand(100, 412)) * power;
+      const shard = shards && i % 4 === 0;
+      const ember = lobes && !shard && i % 3 !== 0;
+      const speed = (ember ? rand(240, 835) : i % 7 === 0 ? rand(450, 790) : rand(100, 412)) * power;
       let s;
       if (this.particles.length < MAX_SPARKS) {
         s = this.pool.pop() || {};
@@ -323,7 +541,8 @@ export class VFX {
       s.life = s.duration = rand(.32, 1.03) * Math.sqrt(power);
       s.vx = Math.cos(theta) * speed;
       s.vy = Math.sin(theta) * speed;
-      s.width = i % 5 ? rand(1.1, 2.8) : rand(2.5, 4);
+      s.ember = ember;
+      s.width = ember ? rand(.84, 1.92) : shard ? rand(1, 2.6) : i % 5 ? rand(1.1, 2.8) : rand(2.5, 4);
       s.color = color;
       s.atlas = atlas;
       s.column = (Math.round(theta * 24 / TAU) % 24 + 24) % 24;
@@ -371,6 +590,10 @@ export class VFX {
     const count = Math.max(12, Math.round((e.cause === 'nova' ? 41 : 60) * this.density));
     let type = 'crystal';
     switch (e.kind) {
+      case 'hunter':
+      case 'swarmer':
+        type = 'fan';
+        break;
       case 'pinwheel':
       case 'conduit':
         type = 'filament';
@@ -388,11 +611,12 @@ export class VFX {
         this.impact(e, color, 227);
         break;
     }
-    this.effects.push(item(e, type === 'chain' ? .97 : .72, {
+    const f = item(e, type === 'chain' ? .97 : .81, {
       type, color, radius: rand(81, 111) * power, strength: 1,
-      points: e.body || [], next: 0,
-    }));
-    this.burst(e, color, count, power, 0, TAU, type === 'crystal');
+      points: e.body || [], next: 0, ...spray(e, this.player, type, this.density),
+    });
+    this.effects.push(f);
+    this.burst(f, color, count, power, 0, TAU, type === 'crystal');
     if (!this.demo) this.scoreKill(e, color);
     this.recentKills.push(this.age);
     // A nova starts under the head. Give one distant chain reaction its
@@ -444,7 +668,7 @@ export class VFX {
         this.burst(e, GOLD, 66);
         break;
       case 'enclosure_detonate':
-        this.effects.push(item(e, .79, { type: 'cage', points: e.polygon, color: GOLD }));
+        this.effects.push(item(e, .79, { type: 'cage', points: e.polygon, color: GOLD, angle: this.player.angle }));
         // The HUD already announces large captures.
         if (e.count < 3) this.label(e, 'OUROBOROS ×' + e.multiplier, GOLD, true);
         this.impact(e, GOLD, 255);
@@ -466,16 +690,19 @@ export class VFX {
   }
 
   impact(e, color, radius) {
-    if (e.type !== 'player_hit') this.flash(e, color, 432);
-    this.effects.push(item(e, .91, { type: 'shock', color, radius, strength: 2.4 }));
-    this.effects.push(item(e, 1.62, { type: 'vapor', color, radius }));
-    this.burst(e, color, this.density < 1 ? 117 : 141, 1.55, 0, TAU, true);
+    if (e.type !== 'player_hit') this.flash(e, color, 378);
+    const f = item(e, .91, { type: 'shock', color, radius, strength: 2.4,
+      ...spray(e, this.player, 'shock', this.density) });
+    this.effects.push(f);
+    this.effects.push(item(e, 1.62, { type: 'vapor', color, radius, lobes: f.lobes }));
+    this.burst(f, color, this.density < 1 ? 117 : 141, 1.55, 0, TAU, true);
     this.shake = 9;
     this.fringe = 1;
   }
 
   update(g, dt) {
     const p = g.player;
+    this.player = p;
     this.age += dt;
     while (this.recentKills.length && this.age - this.recentKills[0] > .28) this.recentKills.shift();
     this.drive += ((p.overdrive ? 1 : 0) - this.drive) * .047;
@@ -486,15 +713,17 @@ export class VFX {
     if (this.demo && this.age >= .92 && this.age - dt < .92) {
       for (const [u,v,color] of [[.75,.17,PINK],[.28,.79,GOLD]]) {
         const pos = { x: g.w * u, y: g.h * v };
-        this.burst(pos, color, 92, 1.12, 0, TAU, color === GOLD);
-        this.effects.push(item(pos, .75, { type: color === GOLD ? 'crystal' : 'filament', color, radius: 126, strength: 1 }));
+        const type = color === GOLD ? 'crystal' : 'filament';
+        const f = item(pos, .82, { type, color, radius: 126, strength: 1, ...spray(pos, p, type, 1) });
+        this.burst(f, color, 92, 1.12, 0, TAU, color === GOLD);
+        this.effects.push(f);
       }
     }
     this.shake *= .84;
     this.fringe *= .88;
     let kills = 0;
     for (const e of g.events) if (e.type === 'kill') kills++;
-    this.density = Math.min(1, 7.5 / Math.max(1, kills));
+    this.density = Math.min(1, 6 / Math.max(1, kills));
     for (const event of g.events) this.handle(event, p.overdrive);
     if (this.labels.length && (this.recentKills.length >= 3 || this.effects.length >= 6 ||
         this.labels.length > 4 || this.labels.some(l => l.kills >= 3))) {
@@ -524,7 +753,11 @@ export class VFX {
         if (f.type === 'chain') {
           const last = Math.min(f.points.length, (1 - f.life / f.duration) * f.points.length * 1.57);
           while (f.next < last) {
-            this.burst(f.points[f.next], RED, 7, .57);
+            const point = f.points[f.next];
+            const prev = f.points[f.next - 1] || this.player;
+            const pop = item(point, .31, { type: 'jet', color: RED, ...spray(point, prev, 'jet', 1) });
+            this.effects.push(pop);
+            this.burst(pop, RED, 11, .78);
             f.next += 2;
           }
         }
@@ -591,7 +824,7 @@ export class VFX {
       const life = f.life / f.duration;
       // Refract the soft pressure band in the low-resolution light field.
       // Only the tapered edges and ion trails need full-resolution raster.
-      if (f.type === 'shock' || f.type === 'implosion' || f.type === 'ring' || f.type === 'crystal') {
+      if (f.type === 'shock' || f.type === 'implosion' || f.type === 'ring') {
         const r = waveRadius(f);
         if (r > 12) {
           const gradient = ctx.createRadialGradient(f.x,f.y,r * .55,f.x,f.y,r * 1.12);
@@ -606,18 +839,27 @@ export class VFX {
         }
       }
       if (f.type === 'ignition') {
-        light(ctx,f.x,f.y,f.radius*1.24,f.color,life*.49,f.radius*.72);
-        light(ctx,f.x,f.y,f.radius*1.18,f.color,life*.69,23);
+        light(ctx,f.x,f.y,f.radius*1.12,f.color,life*.31,f.radius*.62);
+        light(ctx,f.x,f.y,f.radius*1.08,f.color,life*.41,18);
       }
-      if (f.type === 'vapor') {
-        for (let i = 0; i < 11; i++) {
-          const a = f.phase + i * 2.4 + life * .74, d = f.radius * (.92 - .64 * life) * (.72 + .28 * Math.sin(i * 9));
-          light(ctx, f.x + Math.cos(a) * d, f.y + Math.sin(a) * d, 97 + i * 7, f.color, life * .29, 59 + 47 * life);
+      if (f.lobes && f.type !== 'jet') {
+        const major = f.type === 'vapor';
+        const scale = major ? f.radius / 130 : 1;
+        const mist = cloud(f.color);
+        ctx.globalAlpha = life * (major ? .29 : .48);
+        for (let i = 0; i < (major ? 10 : 6); i++) {
+          const noise = Math.sin(f.phase + i * 17);
+          const a = f.lobes[i % 3] + noise * .43 + life * .23;
+          const d = scale * (14 + 102 * (1 - life)) * (.77 + .39 * noise);
+          const r = scale * (26 + 41 * (1 - life) + 11 * noise);
+          const h = r * (.82 + .32 * Math.cos(i * 8));
+          ctx.drawImage(mist, f.x + Math.cos(a)*d - r, f.y + Math.sin(a)*d - h, r*2, h*2);
         }
+        ctx.globalAlpha = 1;
       }
       if (!f.strength) continue;
-      const r = 123 + f.strength * 52;
-      light(ctx, f.x, f.y, r, f.color, life * .87);
+      const r = 90 + f.strength * 51;
+      light(ctx, f.x, f.y, r, f.color, life * .73);
       if (f.strength > 1) light(ctx, f.x, f.y, r * 1.8, f.color, life * .39);
     }
   }
@@ -643,7 +885,6 @@ export class VFX {
         case 'ring':
         case 'implosion':
         case 'shock':
-        case 'crystal':
           shock(ctx, f, life, crowded);
           break;
         case 'filament':
@@ -664,7 +905,9 @@ export class VFX {
           break;
         }
       }
-      if (f.strength) {
+      if (f.rays) {
+        needles(ctx, f, life);
+      } else if (f.strength) {
         light(ctx, f.x, f.y, 42, f.color, life);
         light(ctx, f.x, f.y, 5, '#fffbe6', life ** 3);
       }
@@ -677,18 +920,25 @@ export class VFX {
       const crop = (LENGTHS[row] >> 1) + (p.spin ? 3 : 4);
       const x = Math.round(p.x), y = Math.round(p.y);
       ctx.globalAlpha = Math.min(1, t * 2.1);
-      if (!row || (row === 1 && t < .4)) {
+      if (p.ember) {
+        ctx.fillStyle = p.width > 1.58 && t > .55 ? '#fffddc' : p.color;
+        ctx.fillRect(x, y, p.width, p.width);
+      } else if (!row || (row === 1 && t < .4)) {
         ctx.fillStyle = p.color;
         const size = p.width > 2.4 ? 3 : 2;
         ctx.fillRect(x - 1, y - 1, size, size);
       } else {
+        if (p.spin) ctx.globalAlpha *= .55 + .45 * Math.cos(p.column) ** 6;
         const col = (Math.round(p.column) % 24 + 24) % 24;
         ctx.drawImage(p.atlas, (col + .5) * TILE - crop, (row + .5) * TILE - crop,
           2 * crop, 2 * crop, x - crop, y - crop, 2 * crop, 2 * crop);
       }
     }
     ctx.imageSmoothingEnabled = true;
-    for (const f of this.effects) if (f.type === 'ignition') ignition(ctx, f);
+    for (const f of this.effects) {
+      if (f.type === 'ignition') ignition(ctx, f);
+      if (f.rays && f.life > .05) kernel(ctx, f, f.life / f.duration);
+    }
     ctx.restore();
   }
 
@@ -696,33 +946,22 @@ export class VFX {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const placed = [{ x: g.player.x, y: g.player.y, half: 60, h: 47 }];
+    const placed = [];
     for (const l of this.labels) {
       const t = l.life / l.duration;
       const size = Math.round((l.big ? 23 : l.kills > 2 ? 22 : l.kills === 2 ? 19 : 16) * (1 + t ** 10 * .19));
       ctx.font = 'italic 900 ' + size + 'px Arial, sans-serif';
       const half = ctx.measureText(l.text).width * .5 + 8;
-      const x = clamp(l.x, half + 10, g.w - half - 10);
       const target = l.y - (l.big ? 66 : 38) - 50 * (1 - t);
-      const h = size * .6 + 3;
-      let y, free = false;
-      for (let i = 0; i <= placed.length * 2 + 2; i++) {
-        const shift = i ? Math.ceil(i / 2) * (h * 2 + 5) * (i % 2 ? -1 : 1) : l.offset;
-        y = clamp(target + shift, 89 + h, g.h - 74 - h);
-        if (placed.some(b => Math.abs(x - b.x) < b.half + half && Math.abs(y - b.y) < b.h + h)) continue;
-        l.offset = shift;
-        free = true;
-        break;
-      }
-      if (!free) continue;
-      placed.push({ x, y, h, half });
+      const box = labelPosition(l, g, this, placed, half, size * .6 + 4, target);
+      if (!box) continue;
+      const { x, y } = box;
+      placed.push(box);
       ctx.globalAlpha = Math.min(1, t * 4);
-      if (l.kills > 1) {
-        ctx.strokeStyle = '#110830bb';
-        ctx.lineWidth = 3;
-        ctx.lineJoin = 'round';
-        ctx.strokeText(l.text,x,y);
-      }
+      ctx.strokeStyle = '#060923df';
+      ctx.lineWidth = l.kills > 1 ? 3.4 : 2.7;
+      ctx.lineJoin = 'round';
+      ctx.strokeText(l.text,x,y);
       ctx.fillStyle = '#01072acc';
       ctx.fillText(l.text, x + 1.4, y + 2.8);
       ctx.fillStyle = l.color;

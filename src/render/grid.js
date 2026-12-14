@@ -1,11 +1,11 @@
-import { surface } from './bloom.js';
-import { light, waveRadius } from './vfx.js';
+import { Bloom, surface } from './bloom.js';
+import { VFX, light, waveRadius } from './vfx.js';
 
 const CELL = 42;
 // The first four grades are the ambient plane. Each following triplet
 // is a reflected hue at the fringe, penumbra and center of a light.
 const PALETTE = [
-  '#10305b', '#17538b', '#2377ae', '#4baae1',
+  '#0d294d', '#154e82', '#2377ae', '#4baae1',
   '#167ebc', '#30b8ed', '#70efff',
   '#816349', '#de8b2c', '#ffcf65',
   '#3459bd', '#377aff', '#4bcfff',
@@ -87,6 +87,15 @@ function cosmos(w, h, width, height) {
     cached.fillRect(x, y, size, size);
     if (z > .94) light(cached, x, y, 8, '#349cff', .49);
   }
+  // Bake edge extinction into the sky, before reactive grid and emission.
+  cached.scale(w, h);
+  const falloff = cached.createRadialGradient(.5,.5,.24,.5,.5,.71);
+  falloff.addColorStop(0,'#01031700');
+  falloff.addColorStop(.45,'#01021425');
+  falloff.addColorStop(.78,'#00010a72');
+  falloff.addColorStop(1,'#000108c7');
+  cached.fillStyle = falloff;
+  cached.fillRect(0,0,1,1);
   return cached.canvas;
 }
 
@@ -102,7 +111,8 @@ function orbitalDeck(w, h, width, height, side) {
     c.translate(span + 40, h + 66);
     c.rotate(Math.PI);
   }
-  const color = side ? '#8d76ff' : '#009aff';
+  const color = side ? '#8679ff' : '#109bff';
+  const rim = side ? '#adbdff' : '#74dfff';
   const r = span * 1.13;
   c.save();
   c.translate(-r * .33, h * .74);
@@ -112,7 +122,7 @@ function orbitalDeck(w, h, width, height, side) {
     const a = -1.53 + i * .101;
     const end = a + .092;
     if (i === 8 || i === 19 || i === 20) continue;
-    for (const [d, alpha, weight] of [[-26,'13',2],[-16,'0a',12],[0,'17',21],[13,'34',1.4],[18,'22',2.2],[39,'1d',1]]) {
+    for (const [d, alpha, weight] of [[-26,'22',2],[-16,'10',12],[0,'21',21],[13,'52',1.4],[18,'32',2.2],[39,'2c',1]]) {
       c.beginPath();
       c.arc(0,0,r+d,a,end);
       c.strokeStyle = color + alpha;
@@ -122,7 +132,7 @@ function orbitalDeck(w, h, width, height, side) {
     if (random() > .55) {
       c.beginPath();
       c.arc(0,0,r+9,a,a+.04);
-      c.strokeStyle = '#78cdff46';
+      c.strokeStyle = rim + '63';
       c.lineWidth = 2.3;
       c.stroke();
     }
@@ -131,17 +141,18 @@ function orbitalDeck(w, h, width, height, side) {
   for (let i = 0; i < 15; i++) {
     const x = (i % 4 === 0 ? .53 : random() * .43) * span;
     const y = random() * h;
-    const r = i % 4 === 0 ? 27 + random()*30 : 9 + random()*13;
+    const r = i % 4 === 0 ? 34 + random()*34 : 10 + random()*14;
     const dx = span * .64 - x * .51, dy = .53*h - y;
     c.save();
     c.translate(x,y);
     c.rotate(Math.atan2(dy,dx));
     const len = Math.hypot(dx,dy) * .93;
-    c.globalAlpha = .35 + random() * .55;
+    c.globalAlpha = .5 + random() * .42;
     for (const sign of [-1,1]) {
       c.scale(1,-1);
       const shaft = c.createLinearGradient(0,0,len,0);
-      shaft.addColorStop(0, color + (sign > 0 ? '24' : '12'));
+      shaft.addColorStop(0, color + (sign > 0 ? '35' : '16'));
+      shaft.addColorStop(.62, side ? '#31358521' : '#073e7724');
       shaft.addColorStop(1, color + '00');
       c.fillStyle = shaft;
       c.beginPath();
@@ -152,6 +163,22 @@ function orbitalDeck(w, h, width, height, side) {
       c.fill();
       c.fillRect(r*.4,r*.54,len,1.5);
       c.fillRect(r*.4,r*.43,len,3.8);
+      if (r > 30) {
+        // Receding service decks and a thin lit bevel fade into the haze.
+        for (let j = 0; j < 9; j++) {
+          const u = 1 - .89 ** j;
+          c.fillRect(r*.36 + len*u, 0, 2 - u, r * (.94 - u*.52));
+        }
+        const edge = c.createLinearGradient(0,0,len,0);
+        edge.addColorStop(0, rim + (sign > 0 ? '54' : '23'));
+        edge.addColorStop(.72, color + '00');
+        c.strokeStyle = edge;
+        c.lineWidth = 1.15;
+        c.beginPath();
+        c.moveTo(0, r);
+        c.lineTo(len, r*.48);
+        c.stroke();
+      }
     }
     c.beginPath();
     for (let k=0; k<6; k++) {
@@ -159,14 +186,51 @@ function orbitalDeck(w, h, width, height, side) {
       c.lineTo(r * .48 * Math.cos(a),r * Math.sin(a));
     }
     c.closePath();
-    c.fillStyle = '#0110299b';
+    c.fillStyle = side ? '#0c0e30d1' : '#021127d1';
     c.fill();
-    c.strokeStyle = color + '43';
+    c.strokeStyle = color + '61';
     c.lineWidth = 1.4;
     c.stroke();
+    if (r > 30) {
+      c.beginPath();
+      c.moveTo(-r*.48, 0);
+      c.lineTo(-r*.24, -r*.866);
+      c.lineTo(r*.24, -r*.866);
+      c.lineTo(r*.48, 0);
+      c.strokeStyle = rim + '69';
+      c.stroke();
+      light(c, r*.2, -r*.85, r*.94, color, .26, 8);
+      c.fillStyle = rim + '75';
+      for (let j = -2; j <= 2; j++) c.fillRect(j*3,-r*.76,1.45,3.5);
+    }
     c.restore();
   }
   return c.canvas;
+}
+
+// Rasterize the two broad layers together. Only send a snapshot of the
+// deformed mesh and its emitters, never any sprite atlases or game events.
+if (import.meta.url.endsWith('?field')) {
+  let grid, field, bloom;
+  let fx;
+  self.onmessage = ({ data }) => {
+    if (data.size) {
+      const [w, h, width, height] = data.size;
+      grid = new Grid(w, h, width, height, data.cache);
+      fx = new VFX(false, w, h);
+      field = surface(width, height, true);
+      bloom = new Bloom(width, height);
+      return;
+    }
+    const { game, mesh, emission, generation } = data;
+    Object.assign(grid, mesh);
+    Object.assign(fx, emission);
+    field.setTransform(field.canvas.width/game.w, 0, 0, field.canvas.height/game.h, 0, 0);
+    grid.draw(field, game, fx.lights);
+    bloom.composite(field, game, fx);
+    const frame = field.canvas.transferToImageBitmap();
+    self.postMessage({ frame, generation }, [frame]);
+  };
 }
 
 export class Grid {
@@ -326,7 +390,7 @@ export class Grid {
       } else path.lineTo(px[i+c], py[i+c]);
       const glint = this.glint[i] * (.68 + .32 * Math.sin(g.time * 2 + i));
       const r = 1.25 + glint * 1.43 + Math.min(1, spill[i]);
-      ctx.globalAlpha = Math.min(.97, .32 + glint * .6 + spill[i] * .39);
+      ctx.globalAlpha = Math.min(.97, .22 + glint * .52 + spill[i] * .49);
       ctx.fillRect(X - r / 2, Y - r / 2, r, r);
       if (glint > .68) light(ctx, X, Y, 9, '#34aaff', .51);
       let source, power = .27;

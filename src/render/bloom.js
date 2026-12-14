@@ -17,7 +17,7 @@ const gain = Float32Array.from({ length: 256 }, (_, p) => {
 export class Bloom {
   constructor(width, height) {
     this.projection = surface(width / 2, height / 2, true);
-    this.near = surface(width / 5, height / 5, true);
+    this.near = surface(width / 6, height / 6, true);
     this.mid = surface(width / 14, height / 14, true);
     this.far = surface(width / 38, height / 38, true);
     this.haze = surface(width / 84, height / 84, true);
@@ -28,12 +28,12 @@ export class Bloom {
     c.setTransform(c.canvas.width / g.w, 0, 0, c.canvas.height / g.h, 0, 0);
     c.fillStyle = '#000';
     c.fillRect(0, 0, g.w, g.h);
-    c.globalAlpha = .32;
+    c.globalAlpha = .25;
     c.fillStyle = '#ff9000';
     for (const o of g.orbs) c.fillRect(o.x - 6, o.y - 6, 12, 12);
     for (const e of g.enemies) {
       c.fillStyle = TYPES[e.type]?.color || e.color || '#3ccaff';
-      c.globalAlpha = e.spawn ? .19 : .45;
+      c.globalAlpha = e.spawn ? .14 : .38;
       if (e.body?.length) {
         for (const s of e.body) c.fillRect(s.x - 8, s.y - 8, 16, 16);
       } else {
@@ -75,12 +75,12 @@ export class Bloom {
     mid.globalCompositeOperation = 'lighter';
     mid.globalAlpha = .72;
     mid.drawImage(far.canvas, 0, 0, mid.canvas.width, mid.canvas.height);
-    mid.globalAlpha = .28;
+    mid.globalAlpha = .21;
     mid.drawImage(haze.canvas, 0, 0, mid.canvas.width, mid.canvas.height);
     mid.restore();
     near.save();
     near.globalCompositeOperation = 'lighter';
-    near.globalAlpha = .79;
+    near.globalAlpha = .72;
     near.drawImage(mid.canvas, 0, 0, w, h);
     if (fx.fringe > .05) {
       const offset = w * .014 * fx.fringe;

@@ -135,8 +135,9 @@ function drawWell(c, e, time, sprites) {
 
 function paintHead(c) {
   // Paired swept horns, cobalt eye sockets and a bright bifurcated prow.
-  vector(c, 'M24 0 L10 -9 L-5 -12 L-21 -20 L-14 -6 L-23 0 L-14 6 L-21 20 L-5 12 L10 9 Z',
-    '#063b72','#30f7ff',1.6);
+  const outline = 'M24 0 L10 -9 L-5 -12 L-21 -20 L-14 -6 L-23 0 L-14 6 L-21 20 L-5 12 L10 9 Z';
+  vector(c, outline, '#063b72', '#010824', 4.3);
+  vector(c, outline, null, '#30f7ff', 1.6);
   for (let side = 0; side < 2; side++) {
     c.scale(1,-1);
     vector(c,'M21 0 L7 8 L-3 9 L-20 18 L-10 4 L-15 0 Z','#84efff');
@@ -225,6 +226,30 @@ function makeSprites() {
   return {
     gas: [gasDisk(0), gasDisk(1)],
     head: sprite(27, paintHead),
+    isolation: sprite(68, c => {
+      const shade = c.createRadialGradient(0,0,0,0,0,68);
+      shade.addColorStop(0,'rgba(3, 6, 16, 0.62)');
+      shade.addColorStop(.41,'rgba(3, 6, 16, 0.62)');
+      shade.addColorStop(.72,'rgba(3, 6, 16, 0.21)');
+      shade.addColorStop(1,'rgba(3, 6, 16, 0)');
+      c.fillStyle = shade;
+      c.fillRect(-68,-68,136,136);
+    }),
+    shadow: sprite(29, c => {
+      const shade = c.createLinearGradient(0,-24,0,24);
+      for (const [u, a] of [[0,'00'],[.21,'50'],[.46,'ab'],[.72,'88'],[1,'00']]) {
+        shade.addColorStop(u, '#02051c' + a);
+      }
+      vector(c, 'M-13 -24 Q-6 0 -13 24 H13 Q18 0 13 -24 Z', shade);
+      const feather = c.createLinearGradient(-13,0,16,0);
+      feather.addColorStop(0,'#0000');
+      feather.addColorStop(.38,'#000');
+      feather.addColorStop(.61,'#000');
+      feather.addColorStop(1,'#0000');
+      c.globalCompositeOperation = 'destination-in';
+      c.fillStyle = feather;
+      c.fillRect(-29,-29,58,58);
+    }),
     gates: Object.fromEntries(Object.entries(enemyLight).map(([name, color]) =>
       [name, [gate(color, true), gate(color, false)]])),
     gyro: sprite(9, c => {
@@ -479,6 +504,22 @@ function exhaust(c, p, t) {
 
 function drawSerpent(c, p, t, sprites, lights) {
   const { body, x, y, overdrive } = p;
+  // A narrow contact shadow damps crossing grid lines under the armor.
+  c.save();
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  c.strokeStyle = '#02051d68';
+  c.beginPath();
+  for (let i = 0; i < body.length; i++) {
+    c.lineTo(body[i].x + 1, body[i].y + 2);
+    if (i % 10 === 9 || i === body.length - 1) {
+      c.lineWidth = 10 + 19 * Math.sqrt(1 - i / body.length);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(body[i].x + 1, body[i].y + 2);
+    }
+  }
+  c.restore();
   // The strip runs from old to new. Cast an offset penumbra on earlier
   // passes only, leaving the silhouette and adjacent joints unoutlined.
   for (let i = body.length - 1; i >= 1; i--) {
@@ -489,7 +530,7 @@ function drawSerpent(c, p, t, sprites, lights) {
     const angle = Math.atan2(ay + by, ax + bx);
     const nx = -Math.sin(angle), ny = Math.cos(angle);
     const pulse = Math.max(0, Math.cos(i * .27 - t * 6.5)) ** 5;
-    const variation = Math.sin(i * 12.31) * .036;
+    const variation = Math.sin(i * .61 - t * 2.1) * .043 + Math.sin(i * .21) * .032;
     const spec = -.67 * ny - .32 * nx + .72 * bend + .17 * Math.sin(i * .25 - t * 3.2);
     const index = overdrive
       ? (f < .065 ? 0 : f < .13 ? 4 : f < .32 ? 5 : f < .61 ? 6 : 7)
@@ -502,7 +543,9 @@ function drawSerpent(c, p, t, sprites, lights) {
       for (let j = i + 4; j < body.length; j++) {
         const dx = body[j].x - caster.x, dy = body[j].y - caster.y;
         if (dx * dx + dy * dy < 28 * 28) {
-          light(c, caster.x + 3, caster.y + 6, 37 * scale, '#180b36', .71);
+          const behind = body[i - 3], ahead = body[i - 5] || p;
+          const tangent = Math.atan2(ahead.y - behind.y, ahead.x - behind.x);
+          stamp(c, sprites.shadow, caster.x + 3, caster.y + 6, tangent, scale);
           break;
         }
       }
@@ -510,7 +553,7 @@ function drawSerpent(c, p, t, sprites, lights) {
     c.save();
     c.translate(s.x,s.y);
     c.rotate(angle);
-    c.scale(1 + variation, scale);
+    c.scale(1 + variation + .047 * pulse - .055 * Math.min(1, Math.abs(bend)), scale);
     const plate = sprites.armor[index][clamp(Math.round(5 + spec * 5), 0, 10)];
     // Tight 2x texture bounds avoid filtering the transparent corners.
     c.drawImage(plate,10,7,42,50,-11,-12.5,21,25);
@@ -532,6 +575,8 @@ function drawSerpent(c, p, t, sprites, lights) {
     c.restore();
   }
   if (p.snarePreview) drawSnare(c, p.snarePreview, t);
+  // All scene emission, including the anamorphic streak, is below this layer.
+  stamp(c, sprites.isolation, x, y, 0, p.dash ? 1.16 : 1);
   exhaust(c, p, t);
   if (p.invulnerable > 0 && p.invulnerable < 2.2) {
     for (let j = 0; j < 3; j++) {
@@ -549,6 +594,7 @@ export class Renderer {
   constructor(canvas) {
     this.ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
     this.sprites = makeSprites();
+    this.generation = 0;
   }
 
   resize(g, width, height) {
@@ -556,7 +602,41 @@ export class Renderer {
     this.ctx.canvas.height = height;
     this.bloom = new Bloom(width, height);
     this.field = surface(width, height, true);
+    this.painter?.terminate();
+    this.painter = null;
+    this.painting = false;
     this.reset(g);
+    if (typeof document === 'undefined' && typeof Worker !== 'undefined' &&
+        typeof this.field.canvas.transferToImageBitmap === 'function') {
+      let painter;
+      try {
+        painter = new Worker(new URL('./grid.js?field', import.meta.url), { type: 'module' });
+        // Immutable sky textures can be shared across resets. Avoid baking
+        // them again while the title is coming into view.
+        const { bg, decks } = this.grid;
+        const bitmap = canvas => canvas.transferToImageBitmap?.() || canvas;
+        const cache = { bg: bitmap(bg), decks: decks.map(bitmap) };
+        Object.assign(this.grid, cache);
+        painter.postMessage({ size: [g.w, g.h, width, height], cache });
+      } catch {
+        painter?.terminate();
+        return; // Nested workers or bitmap cloning unavailable.
+      }
+      this.painter = painter;
+      painter.onmessage = ({ data: { frame, generation } }) => {
+        this.painting = false;
+        if (generation !== this.generation) return frame.close();
+        this.backdrop?.close();
+        this.backdrop = frame;
+      };
+      painter.onerror = () => {
+        painter.terminate();
+        this.painter = null;
+        this.backdrop?.close();
+        this.backdrop = null;
+        this.backgroundPhase = 0;
+      };
+    }
   }
 
   reset(g) {
@@ -564,6 +644,9 @@ export class Renderer {
     const previous = this.grid;
     const sameSize = previous && previous.w === g.w && previous.h === g.h &&
       previous.bg.width === width && previous.bg.height === height;
+    this.generation++;
+    this.backdrop?.close();
+    this.backdrop = null;
     this.grid = new Grid(g.w, g.h, width, height, sameSize ? previous : null);
     this.backgroundPhase = 0;
     this.refreshLights = false;
@@ -574,9 +657,28 @@ export class Renderer {
   update(g, dt) {
     this.fx.update(g, dt);
     this.grid.update(g, this.fx);
-    // Give the first frame of a large impact its matching colored flash.
+    // Request fresh lighting immediately for major impacts.
     if (g.events.some(e => e.type === 'nova' || e.type === 'enclosure_detonate' ||
         e.type === 'player_hit' || e.type === 'overdrive')) this.refreshLights = true;
+  }
+
+  paintField(g) {
+    const { px, py, heat, spill, tint } = this.grid;
+    const { lights, drive, fringe, effects, particles } = this.fx;
+    const { w, h, time, wave, player, enemies, orbs } = g;
+    this.painting = true;
+    this.painter.postMessage({
+      generation: this.generation,
+      game: { w, h, time, wave, player, enemies, orbs },
+      mesh: { px, py, heat, spill, tint },
+      emission: {
+        lights, drive, fringe,
+        effects: effects.map(({ x, y, type, life, duration, phase, lobes, radius, strength, color }) =>
+          ({ x, y, type, life, duration, phase, lobes, radius, strength, color })),
+        particles: particles.filter(s => s.life >= .14 && s.width >= 1.7)
+          .map(({ x, y, life, width, color }) => ({ x, y, life, width, color })),
+      },
+    });
   }
 
   draw(g) {
@@ -587,20 +689,24 @@ export class Renderer {
     if (shake > .15) {
       c.translate(Math.round((Math.random() - .5) * shake * 2), Math.round((Math.random() - .5) * shake * 2));
     }
-    // Stagger the two slow-moving layers after the first complete frame.
-    // Spring physics, entities, lightning and particle motion still run every tick.
+    // Keep one background in flight at most. The first frame and the
+    // non-worker fallback can render both layers directly.
     const phase = this.backgroundPhase;
-    if (phase !== 1) {
+    if (this.painter && !this.painting && (phase !== 2 || this.refreshLights)) this.paintField(g);
+    if (!phase || (!this.painter && phase === 2)) {
       const field = this.field;
       field.setTransform(field.canvas.width / g.w, 0, 0, field.canvas.height / g.h, 0, 0);
       this.grid.draw(field, g, fx.lights);
+      if (this.painter) this.bloom.composite(field, g, fx);
     }
     c.save();
     c.resetTransform();
-    c.drawImage(this.field.canvas, 0, 0);
+    c.drawImage(this.backdrop || this.field.canvas, 0, 0);
     c.restore();
-    if (phase !== 2 || this.refreshLights) this.bloom.composite(c, g, fx);
-    else this.bloom.project(c, g);
+    if (!this.painter) {
+      if (phase !== 2 || this.refreshLights) this.bloom.composite(c, g, fx);
+      else this.bloom.project(c, g);
+    }
     this.refreshLights = false;
     this.backgroundPhase = phase === 1 ? 2 : 1;
     for (const o of g.orbs) drawOrb(c, o, g.time, sprites);

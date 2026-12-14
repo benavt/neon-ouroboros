@@ -1,9 +1,31 @@
 import { NODE_ORBIT, TAU, WAVE_DURATION, clamp, distance } from './config.js';
 import { enemy, orb } from './entities.js';
 
+// Reserve the entire rotating gate, including its largest tell and camera kick.
+// Shift each formation as a unit so telegraphs still match activation points.
+function safeY(g, x, y, pad) {
+  const rail = x < 280 + pad || x > g.w - 280 - pad;
+  return clamp(y, (rail ? 122 : 102) + pad, g.h - (rail ? 95 : 0) - pad);
+}
+
+function fitGroup(g, points, pad) {
+  let down = -Infinity, up = Infinity;
+  for (const { x, y } of points) {
+    down = Math.max(down, safeY(g, x, 0, pad) - y);
+    up = Math.min(up, safeY(g, x, g.h, pad) - y);
+  }
+  const dy = clamp(0, down, up);
+  for (const p of points) p.y += dy;
+}
+
 function add(g, type, x, y, angle, spawning = true) {
+  if (!spawning) y = safeY(g, x, y, 34);
   const heading = angle ?? Math.atan2(g.player.y - y, g.player.x - x);
   const e = enemy(type, x, y, heading, spawning);
+  if (e.body) {
+    // The rival's initial spline can extend well beyond the jaw's gate.
+    fitGroup(g, [e, ...e.body, ...e.knots], spawning ? 58 : 34);
+  }
   g.enemies.push(e);
   return e;
 }
@@ -26,10 +48,11 @@ function ribbon(g, x, y, angle, n, bend) {
     y += Math.sin(angle) * stride;
     angle += bend * (.7 + Math.random() * .6);
   }
-  const xs = points.map(p => p.x), ys = points.map(p => p.y);
+  const xs = points.map(p => p.x);
   const dx = clamp(0, 38 - Math.min(...xs), g.w - 38 - Math.max(...xs));
-  const dy = clamp(0, 45 - Math.min(...ys), g.h - 45 - Math.max(...ys));
-  for (const p of points) g.orbs.push(orb(p.x + dx, p.y + dy));
+  for (const p of points) p.x += dx;
+  fitGroup(g, points, 23);
+  for (const p of points) g.orbs.push(orb(p.x, p.y));
 }
 
 export function populate(g) {
@@ -52,15 +75,18 @@ export function populate(g) {
   ]) {
     ribbon(g, u * g.w, v * g.h, angle, n, bend);
   }
-  g.orbs.push(orb(g.w * .56, g.h * .16, 'drive'), orb(g.w * .09, g.h * .81, 'nova'));
+  for (const [u, v, kind] of [[.56, .16, 'drive'], [.09, .81, 'nova']]) {
+    g.orbs.push(orb(g.w * u, safeY(g, g.w * u, g.h * v, 26), kind));
+  }
 }
 
 // Keep the best separated fallback on crowded boards, never the last roll.
-function spawnPoint(g, margin, safe = 295, separation = 78) {
+function spawnPoint(g, margin, safe = 295, separation = 78, pad = 58) {
   let best, merit = -Infinity;
   for (let i = 0; i < 18; i++) {
     const spot = { x: margin + Math.random() * (g.w - margin * 2),
       y: margin + Math.random() * (g.h - margin * 2) };
+    spot.y = safeY(g, spot.x, spot.y, pad);
     let clearance = distance(spot, g.player) - safe;
     for (const e of g.enemies) clearance = Math.min(clearance, distance(spot, e) - separation);
     if (clearance >= 0) return spot;
@@ -70,7 +96,7 @@ function spawnPoint(g, margin, safe = 295, separation = 78) {
 }
 
 function apex(g) {
-  const { x, y } = spawnPoint(g, 145, 365, 155);
+  const { x, y } = spawnPoint(g, 145, 365, 155, NODE_ORBIT + 66);
   const core = add(g, 'sovereign', x, y);
   core.spawn = 1.15;
   for (let i = 0; i < 4; i++) {
@@ -82,7 +108,7 @@ function apex(g) {
 
 function train(g, n, chase) {
   const span = (n - 1) * 17;
-  const { x, y } = spawnPoint(g, span + 46, 270 + span);
+  const { x, y } = spawnPoint(g, span + 58, 270 + span, 78, span + 58);
   const a = Math.atan2(g.player.y - y, g.player.x - x);
   const bend = Math.random() < .5 ? -1 : 1;
   let leader = null;
@@ -99,7 +125,7 @@ function train(g, n, chase) {
 }
 
 function ring(g, n) {
-  const center = spawnPoint(g, 130, 350);
+  const center = spawnPoint(g, 143, 350, 163, 143);
   const ring = { ...center, spin: Math.random() < .5 ? 1.28 : -1.28, radius: 85, release: g.time + 3.3 };
   const phase = Math.random() * TAU;
   for (let i = 0; i < n; i++) {
@@ -123,11 +149,16 @@ function pincer(g, n) {
     const margin = 70 + (count - 1) * 30;
     const center = clamp((horizontal ? p.y : p.x) + side * (90 + Math.random() * 130),
       margin, width - margin);
+    const spots = [];
     for (let i = 0; i < count; i++) {
-      const depth = 45 + 7 * i * i;
+      const depth = 64 + 7 * i * i;
       const edge = low ? depth : length - depth;
       const flank = center + side * (i - (count - 1) / 2) * 60;
-      const e = add(g, 'weaver', horizontal ? edge : flank, horizontal ? flank : edge);
+      spots.push(horizontal ? { x: edge, y: flank } : { x: flank, y: edge });
+    }
+    fitGroup(g, spots, 70);
+    for (let i = 0; i < count; i++) {
+      const e = add(g, 'weaver', spots[i].x, spots[i].y);
       e.spawn += wing * .32 + i * .085;
       e.pincerTurn = side * (low === horizontal ? 1 : -1) * .47;
       e.angle -= e.pincerTurn * .92;
