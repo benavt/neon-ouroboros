@@ -10,7 +10,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { chromium } from 'playwright-core';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+let chromium;
+try {
+  ({ chromium } = await import('playwright-core'));
+} catch {
+  ({ chromium } = require('/home/tiburon/Code/projects/neon-ouroboros/node_modules/playwright-core'));
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
