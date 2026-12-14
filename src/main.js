@@ -71,13 +71,13 @@ function frame(now) {
   if (game.mode === 'playing' || game.mode === 'attract') {
     accumulator += elapsed;
     let dirty = false;
-    while (accumulator >= STEP) {
+    while (accumulator >= STEP - 0.0012) {
       step(game, ui.input, STEP);
       renderer.update(game, STEP);
       audio.update(game);
       ui.update(game, fps);
       dirty = true;
-      accumulator -= STEP;
+      accumulator = Math.max(0, accumulator - STEP);
       if (game.mode === 'gameover') break;
     }
     if (dirty) renderer.draw(game);
