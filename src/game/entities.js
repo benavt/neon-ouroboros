@@ -1,4 +1,4 @@
-import { CHARGE_MAX, LINK, SHIELDS, TAU, TYPES, clamp, distance, turn } from './config.js';
+import { CHARGE_MAX, LINK, NODE_ORBIT, SHIELDS, TAU, TYPES, clamp, distance, turn } from './config.js';
 
 function chain(x, y, angle, count, spacing, bend) {
   const knots = [{ x, y }];
@@ -36,10 +36,10 @@ export function follow(entity) {
 }
 
 export function serpent(w, h, demo) {
-  const x = w * (demo ? 0.135 : 0.51), y = h * (demo ? 0.56 : 0.51);
-  const angle = demo ? -1.5 : -0.45;
+  const x = demo ? w * .18 + 70 : w * .51, y = h * (demo ? .72 : .51);
+  const angle = demo ? Math.PI / 2 : -.45;
   return {
-    x, y, angle, speed: 215,
+    x, y, angle, speed: 215, turnRate: 0, dashBuffer: 0, grace: 0,
     ...chain(x, y, angle, 50, LINK, i => demo
       ? -i * 0.038 - 0.42 * Math.sin(i / 5)
       : 1.04 * Math.sin(i / 6) - 0.04),
@@ -52,9 +52,12 @@ export function enemy(type, x, y, angle, spawning = true) {
   const def = TYPES[type];
   const entity = {
     type, x, y, angle, radius: def.radius, speed: def.speed, phase: Math.random() * TAU,
-    spawn: spawning ? 0.75 : 0, graze: 0, dead: false, fuse: null,
+    spawn: spawning ? 0.75 : 0, graze: 0, grazed: false, nearMiss: false, dead: false, fuse: null,
     hp: type === 'sovereign' ? 4 : 1, immunity: 0,
   };
+  if (type === 'sovereign') {
+    Object.assign(entity, { attack: 'stalk', attackIn: 2.5, orbit: 0, orbitRadius: NODE_ORBIT });
+  }
   if (type === 'centipede') {
     Object.assign(entity, chain(x, y, angle, 19, 13, i => Math.sin(i / 3.4) * 1.2));
   }
@@ -66,12 +69,70 @@ export function orb(x, y, type = 'energy', speed = 0) {
   return { x, y, type, phase, vx: Math.cos(phase) * speed, vy: Math.sin(phase) * speed, age: 0 };
 }
 
+// The tell locks the trajectory. Shrinking satellites and a pulse give the
+// player a full second to leave that line before the core sweeps through.
+function moveBoss(g, e, dt, bearing) {
+  e.attackIn -= dt;
+  if (e.attackIn <= 0) {
+    if (e.attack === 'stalk') {
+      e.attack = 'windup';
+      e.attackIn = 1;
+      e.angle = bearing;
+      g.events.push({ type: 'gravity_pulse', x: e.x, y: e.y, enemyType: e.type,
+        attack: e.attack, angle: e.angle, duration: e.attackIn });
+    } else if (e.attack === 'windup') {
+      e.attack = 'sweep';
+      e.attackIn = .92;
+      g.events.push({ type: 'boss_sweep', x: e.x, y: e.y, enemyType: e.type,
+        angle: e.angle, duration: e.attackIn });
+    } else {
+      e.attack = 'stalk';
+      e.attackIn = 2.4 + .4 * e.hp;
+    }
+  }
+  const sweep = e.attack === 'sweep', windup = e.attack === 'windup';
+  e.orbit += dt * (sweep ? 2.6 : windup ? 3.2 : 1.1);
+  const radius = sweep ? 118 : windup ? 54 : NODE_ORBIT;
+  e.orbitRadius += clamp(radius - e.orbitRadius, -105 * dt, 105 * dt);
+  if (windup) return;
+  if (!sweep) {
+    const strafe = distance(g.player, e) < 200 ? 1.75 : 0;
+    e.angle = turn(e.angle, bearing + strafe, dt * 2.6);
+  }
+  const travel = (sweep ? 315 : e.speed) * dt;
+  e.x = clamp(e.x + Math.cos(e.angle) * travel, 134, g.w - 134);
+  e.y = clamp(e.y + Math.sin(e.angle) * travel, 134, g.h - 134);
+}
+
 export function moveEnemy(g, e, dt) {
   const p = g.player;
   const a = Math.atan2(p.y - e.y, p.x - e.x);
   const phase = e.phase + g.time * 2.6;
   let target = a, agility = 3.5, speed = e.speed * (1 + Math.min(0.8, (g.wave - 1) * 0.085));
+  if (e.core) {
+    const angle = e.core.orbit + e.offset;
+    e.x = e.core.x + Math.cos(angle) * e.core.orbitRadius;
+    e.y = e.core.y + Math.sin(angle) * e.core.orbitRadius;
+    return;
+  }
+  if (e.ring && g.time < e.ring.release) {
+    e.angle += dt * e.ring.spin;
+    e.x = e.ring.x + Math.cos(e.angle) * e.ring.radius;
+    e.y = e.ring.y + Math.sin(e.angle) * e.ring.radius;
+    return;
+  }
   switch (e.type) {
+    case 'hunter':
+      if (e.leader && !e.leader.dead) {
+        // Follow the preceding hunter without bunching up at corners.
+        target = Math.atan2(e.leader.y - e.y, e.leader.x - e.x);
+        speed *= clamp((distance(e.leader, e) - 18) / 16, 0, 1.65);
+        agility = 8;
+      } else {
+        e.leader = null;
+        target += Math.sin(phase) * .28;
+      }
+      break;
     case 'well':
       e.angle += dt;
       return;
@@ -80,22 +141,24 @@ export function moveEnemy(g, e, dt) {
       speed *= 1 + Math.max(0, Math.sin(phase * 1.25)) ** 6 * 1.8;
       break;
     case 'weaver':
-      target += Math.sin(phase * 1.5) * 1.45;
-      agility = 6;
+      if (e.pincerUntil > g.time) {
+        target = e.angle;
+        speed *= 1.55;
+      } else {
+        target += Math.sin(phase * 1.5) * 1.45;
+        agility = 6;
+      }
       break;
     case 'centipede':
       target += 1.35 * Math.sin(phase * 1.3);
       agility = 4.6;
       break;
     case 'sovereign':
-      target += distance(p, e) < 220 ? 1.8 : 0;
-      break;
-    default:
-      target += Math.sin(phase) * 0.28;
+      return moveBoss(g, e, dt, a);
   }
   e.angle = turn(e.angle, target, dt * agility);
-  e.x += Math.cos(e.angle) * speed * dt;
-  e.y += Math.sin(e.angle) * speed * dt;
+  e.x = clamp(e.x + Math.cos(e.angle) * speed * dt, e.radius, g.w - e.radius);
+  e.y = clamp(e.y + Math.sin(e.angle) * speed * dt, e.radius, g.h - e.radius);
   if (e.body) follow(e);
 }
 

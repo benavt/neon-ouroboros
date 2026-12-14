@@ -5,6 +5,10 @@ export const LINK = 11;
 export const DASH_COST = 30;
 export const CHARGE_MAX = 90;
 export const COMBO_TIME = 4;
+export const COMBO_MAX = 32;
+export const GRAZE_WINDOW = 1.65;
+export const SHIELD_STEP = 250000;
+export const NODE_ORBIT = 76;
 export const SHIELDS = 3;
 export const MAX_NOVAS = 3;
 
