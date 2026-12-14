@@ -1,0 +1,13 @@
+{
+  "name": "neon-ouroboros",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AAA 2D Neon Arcade Action Game — Geometry Wars x Pac-Man CE DX+ x Rez x Hyper Snake",
+  "scripts": {
+    "capture": "node tools/play_capture.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}

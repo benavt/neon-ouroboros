@@ -1,0 +1,5 @@
+node_modules/
+.gauntlet-artifacts/
+*.mp4
+*.webm
+.DS_Store
