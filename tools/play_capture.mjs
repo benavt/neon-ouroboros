@@ -11,13 +11,18 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 let chromium;
 try {
   ({ chromium } = await import('playwright-core'));
 } catch {
-  ({ chromium } = require('/home/tiburon/Code/projects/neon-ouroboros/node_modules/playwright-core'));
+  const override = process.env.PLAYWRIGHT_CORE_PATH;
+  const playwrightCorePath = override
+    ? path.resolve(override)
+    : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', 'playwright-core');
+  ({ chromium } = require(playwrightCorePath));
 }
 
 const MIME = {
